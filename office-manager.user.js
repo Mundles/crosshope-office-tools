@@ -1,0 +1,1867 @@
+// ==UserScript==
+// @name         CrossHope Office Tools
+// @namespace    https://crosshopetreatment.com/office-tools
+// @version      0.1.1
+// @description  CrossHope office helpers for LightningStep: New patient (Teams VOB + prescreen PDF to an admitted chart), Chart check, Discharge, ROI, New letter (CrossHope letterhead in Word) and Help.
+// @author       CrossHope
+// @match        https://chtc.lightningstep.com/*
+// @match        https://restaurabh.sharepoint.com/sites/RestauraBH/*
+// @noframes
+// @grant        none
+// @run-at       document-idle
+// @updateURL    https://raw.githubusercontent.com/Mundles/crosshope-office-tools/main/office-manager.user.js
+// @downloadURL  https://raw.githubusercontent.com/Mundles/crosshope-office-tools/main/office-manager.user.js
+// ==/UserScript==
+
+// CrossHope Office Tools. No patient data is stored in this file or sent anywhere
+// except LightningStep itself. It reads the census and the chart from
+// LightningStep with the user's own sign-in.
+//
+// Built from CrossHope LS Forms 2.3.6 (the clinician's script). New patient,
+// Discharge, ROI and New letter talk to LightningStep exactly as they do there.
+// Every id, storage key and global here starts with "chot-" (or "__chot"), so
+// this script and LS Forms can both be installed in the same browser.
+
+(function () {
+  'use strict';
+
+  var VERSION = '0.1.1';
+  // Written into LightningStep notes so the record shows which tool made the entry.
+  var TOOL = 'Office Tools';
+
+  // Training clips. Paste each clip's link between the quotes when it is ready.
+  const CLIPS = {
+    newPatient: '',
+    chartCheck: '',
+    discharge: '',
+    roi: '',
+    newLetter: '',
+    practice: ''
+  };
+
+  // ---------- Practice mode ----------
+  // When localStorage['chot-practice'] is '1', these buttons save nothing to
+  // LightningStep. Every Save, Confirm and Approve click, every request that is
+  // not a plain read, and every page that saves a row just by opening goes
+  // through guard() below. In practice mode guard() writes down what would have
+  // been sent (the step, the address and the field NAMES, never the values) in
+  // window.__chotPractice, and does not run the real action.
+  var PRACTICE_KEY = 'chot-practice';
+  var ROOT = typeof window !== 'undefined' ? window : globalThis;
+  var PRACTICE = { practice: true }; // what guard() hands back instead of saving
+
+  // POST addresses that only read a list. Every other non-GET request counts as a save.
+  var READ_ONLY_POST = [
+    /^\/home\/census(?:[?#]|$)/,
+    /^\/home\/inquirys(?:[?#]|$)/,
+    /^\/admission\/getadmissionsdatatable(?:[?#]|$)/,
+    /^\/attendance\/attendeddatatable(?:[?#]|$)/,
+    /^\/listconsent\/getconsents(?:[?#]|$)/ // Chart check: the list of consents on a chart (seen live 5 Dec 2026)
+  ];
+  // GET addresses that make a record just by being opened.
+  //   /ice/create        makes a blank "Pre-Inquiry" row every time the page opens.
+  //   /consent/create/.. makes the unsigned consent draft.
+  //   any other /create  not known either way, so practice mode treats it as a save too.
+  var GET_THAT_SAVES = [
+    /^\/ice\/create(?:[/?#]|$)/,
+    /^\/consent\/create\//,
+    /^\/[a-z]+\/create(?:[/?#]|$)/
+  ];
+
+  function practiceOn() {
+    // The New letter tab is on SharePoint, which can't see LightningStep's storage, so the flag rides on the link.
+    try { if (typeof location !== 'undefined' && location.hostname === 'restaurabh.sharepoint.com' && /[?&]chotpractice=1(?:&|#|$)/.test(String(location.search || ''))) return true; } catch (e) {}
+    try { return ROOT.localStorage.getItem(PRACTICE_KEY) === '1'; } catch (e) { return false; }
+  }
+  function pathOf(url) { return String(url == null ? '' : url).replace(/^[a-z]+:\/\/[^/]+/i, ''); }
+  function savesWhenOpened(url) { var p = pathOf(url); return GET_THAT_SAVES.some(function (re) { return re.test(p); }); }
+  function isWrite(method, url) {
+    var p = pathOf(url);
+    if (String(method || 'GET').toUpperCase() === 'GET') return savesWhenOpened(p);
+    return !READ_ONLY_POST.some(function (re) { return re.test(p); });
+  }
+  function uniq(list) { var seen = {}, out = []; (list || []).forEach(function (n) { n = String(n); if (n && !seen[n]) { seen[n] = 1; out.push(n); } }); return out; }
+  // The field NAMES in a form, a pop-up or a request body. Never the values.
+  function fieldNames(src) {
+    var out = [];
+    try {
+      if (!src) return out;
+      if (Array.isArray(src)) out = src;
+      else if (typeof src === 'string') {
+        var s = src.trim();
+        if (s.charAt(0) === '{') out = Object.keys(JSON.parse(s));
+        else s.split('&').forEach(function (kv) { var k = kv.split('=')[0]; if (k) out.push(decodeURIComponent(k.replace(/\+/g, ' '))); });
+      } else if (typeof src.querySelectorAll === 'function') {
+        [].forEach.call(src.querySelectorAll('input,select,textarea'), function (el) { var n = el.getAttribute('name') || (el.id ? '#' + el.id : ''); if (n) out.push(n); });
+      } else if (typeof src.forEach === 'function') {
+        src.forEach(function (v, k) { out.push(k); }); // URLSearchParams, FormData
+      }
+    } catch (e) {}
+    return uniq(out);
+  }
+
+  // The one guard. `real` is the thing that saves.
+  function guard(step, where, names, real) {
+    if (!practiceOn()) return real();
+    var log = ROOT.__chotPractice = ROOT.__chotPractice || [];
+    log.push({ step: String(step || ''), url: String(where || ''), fields: fieldNames(names), at: new Date().toISOString() });
+    return PRACTICE;
+  }
+  function practiceStop(step) { var e = new Error('Practice mode: this step was not saved (' + step + ').'); e.practice = true; e.step = step; return e; }
+
+  // Every request this script sends goes through here. Reads pass straight to fetch().
+  function chotFetch(url, opts, step) {
+    var method = String((opts && opts.method) || 'GET').toUpperCase();
+    if (!isWrite(method, url)) return fetch(url, opts);
+    var r = guard(step || (method + ' request'), method + ' ' + pathOf(url), opts && opts.body, function () { return fetch(url, opts); });
+    if (r !== PRACTICE) return r;
+    return Promise.resolve({ practice: true, ok: true, status: 200, url: '', json: function () { return Promise.resolve({ practice: true, data: [] }); }, text: function () { return Promise.resolve(''); } });
+  }
+  // Every real click on a LightningStep Save, Confirm or Approve button goes through here.
+  // `scope` is the form or pop-up the button belongs to (found from the button when left out).
+  function press(el, step, scope) {
+    var form = scope || (el && (el.form || (el.closest && el.closest('form')))) || null;
+    var action = form && form.getAttribute ? form.getAttribute('action') : '';
+    var where = action ? String(form.getAttribute('method') || 'get').toUpperCase() + ' ' + pathOf(action) : 'button' + (el && el.id ? ' #' + el.id : '') + ' (no form address)';
+    if (guard(step, where, form, function () { el.click(); return true; }) === PRACTICE) throw practiceStop(step);
+  }
+  // Before a LightningStep page is opened in a hidden frame.
+  function guardOpen(url, step, names) {
+    if (!savesWhenOpened(url)) return;
+    if (guard(step || 'Open a page that saves a row when it opens', 'GET ' + pathOf(url), names || [], function () { return true; }) === PRACTICE) throw practiceStop(step || 'open ' + pathOf(url));
+  }
+  function practiceBanner() {
+    var d = document.getElementById('chot-practice-banner');
+    if (!practiceOn()) { if (d) d.remove(); return; }
+    if (d) return;
+    d = document.createElement('div'); d.id = 'chot-practice-banner';
+    d.style.cssText = 'position:fixed;top:0;left:50%;transform:translateX(-50%);z-index:2147483647;background:#f59e0b;color:#111;font:700 14px system-ui,"Segoe UI",sans-serif;padding:6px 16px;border-radius:0 0 10px 10px;box-shadow:0 2px 10px rgba(0,0,0,.3);pointer-events:none;text-align:center;max-width:96vw';
+    d.innerHTML = 'PRACTICE MODE: nothing is saved <span style="font-weight:400">by the Office Tools buttons. LightningStep\'s own Save buttons still save.</span>';
+    (document.body || document.documentElement).appendChild(d);
+  }
+
+  // ---------- Parts that need no page (tested with node, see tests/) ----------
+  var tc = function (s) { return String(s || '').toLowerCase().replace(/(^|[\s'-])([a-z])/g, function (a, b, c) { return b + c.toUpperCase(); }); };
+  var isoDate = function (s) {
+    s = String(s || '').trim();
+    var m = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2,4})$/);
+    if (m) { var y = +m[3]; if (y < 100) y += y > 30 ? 1900 : 2000; return y + '-' + ('0' + m[1]).slice(-2) + '-' + ('0' + m[2]).slice(-2); }
+    var d = new Date(s.replace(/\s+\d{1,2}:\d{2}.*$/, ''));
+    if (!isNaN(d)) return d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2);
+    return '';
+  };
+  // "14:30" -> "2:30 PM"
+  var t12 = function (hm) { var m = String(hm || '').match(/^(\d{1,2}):(\d{2})/); if (!m) return String(hm || ''); var h = +m[1] % 24; return (h % 12 || 12) + ':' + m[2] + ' ' + (h < 12 ? 'AM' : 'PM'); };
+  // "2026-12-05" -> "12/05/2026"
+  var usDate = function (iso) { var m = String(iso || '').match(/^(\d{4})-(\d{2})-(\d{2})/); return m ? m[2] + '/' + m[3] + '/' + m[1] : String(iso || ''); };
+
+  // ----- parse the Teams VOB -----
+  function parseVob(raw) {
+    var t = String(raw || '').replace(/\r/g, '').replace(/ /g, ' ');
+    var line = function (re) { var m = t.match(re); return m ? m[1].replace(/\s+/g, ' ').trim() : ''; };
+    var v = {};
+    v.name = line(/^[ \t]*(?:CLIENT[ \t]+)?NAME[ \t]*:[ \t]*(.+)$/im);
+    v.dob = line(/^[ \t]*DOB[ \t]*:?[ \t]*(\d{1,2}\/\d{1,2}\/\d{2,4})/im) || line(/DOB[ \t]*:?[ \t]*(\d{1,2}\/\d{1,2}\/\d{2,4})/i);
+    v.phone = line(/^[ \t]*(?:PHONE|CELL|PHONE[ \t]*NUMBER)[ \t]*#?[ \t]*:[ \t]*(.+)$/im);
+    v.address = line(/^[ \t]*ADDRESS[ \t]*:[ \t]*(.+)$/im);
+    v.insurance = line(/^[ \t]*INSURANCE[ \t]+PROVIDER[ \t]*:[ \t]*(.+)$/im) || line(/^[ \t]*Primary[ \t]+Insurance[ \t]*:[ \t]*(.+)$/im) || line(/^[ \t]*INSURANCE[ \t]*:[ \t]*(.+)$/im);
+    v.plan = line(/^[ \t]*PLAN[ \t]+NAME[ \t]*:[ \t]*(.+)$/im);
+    v.planType = line(/^[ \t]*PLAN[ \t]+TYPE[ \t]*:[ \t]*(.+)$/im);
+    v.medicaidId = line(/Medicaid[ \t]*(?:ID|#)[ \t]*#?[ \t]*:?[ \t]*(\d{10})\b/i);
+    v.memberId = line(/MEMBER[ \t]*ID[ \t]*#?[ \t]*:?[ \t]*([A-Za-z0-9-]{5,})/i).replace(/-/g, '').toUpperCase();
+    v.group = line(/^[ \t]*GROUP[ \t]*(?:#|NUMBER|NO\.?)[ \t]*:[ \t]*(.+)$/im);
+    v.effective = line(/EFFECTIVE[ \t]+DATE[ \t]*:?[ \t]*(\d{1,2}\/\d{1,2}\/\d{4})/i);
+    v.authReq = line(/AUTH(?:ORIZATION)?[ \t]+REQUIRED[ \t]*:?[ \t]*(Yes|No)/i);
+    v.verified = line(/DATE[ \t]+VERIFIED[ \t]*:?[ \t]*(\d{1,2}\/\d{1,2}\/\d{4})/i);
+    v.callRef = line(/CALL[ \t]+REF(?:ERENCE)?[ \t]*#?[ \t]*:?[ \t]*([A-Za-z0-9-]+)/i);
+    v.rep = line(/INSURANCE[ \t]+REP[ \t]*:?[ \t]*(.+)/i);
+    // Added for Office Tools: the program the VOB asks for, when it has such a line (used by programRule).
+    // TODO(live): no sample VOB in the project notes has a program line. Check a few real VOB replies in Teams:
+    // if they name a program, note the exact label (PROGRAM:, LEVEL OF CARE:, LOC: are read today) and add it here.
+    v.program = line(/^[ \t]*(?:PROGRAM|LEVEL[ \t]+OF[ \t]+CARE|LOC)(?:[ \t]+(?:WANTED|REQUESTED|NEEDED))?[ \t]*:[ \t]*(.+)$/im);
+    if (/^n\/?a$/i.test(v.phone)) v.phone = '';
+    if (/^n\/?a$/i.test(v.group)) v.group = '';
+    if (/^n\/?a$/i.test(v.address)) v.address = '';
+    var am = v.address.match(/^(.*?)[ ,]+([A-Za-z .'-]+?)[ ,]+([A-Z]{2})[ ,]+(\d{5})(?:-\d{4})?$/);
+    if (am) { v.street = tc(am[1].replace(/\s*,\s*$/, '')); v.city = tc(am[2]); v.state = am[3]; v.zip = am[4]; }
+    else if (v.address) { v.street = v.address; }
+    return v;
+  }
+
+  // ----- parse the prescreen (PDF lines or pasted text) -----
+  function parsePrescreen(lines) {
+    // lines: array of column arrays
+    var norm = function (s) { return String(s || '').toLowerCase().replace(/[^a-z0-9]/g, ''); };
+    var get = function (label) {
+      var k = norm(label);
+      for (var i = 0; i < lines.length; i++) { var L = lines[i]; if (L.length > 1 && norm(L[0]).indexOf(k) === 0) return L.slice(1).join(' ').replace(/\s+/g, ' ').trim(); }
+      return '';
+    };
+    var p = {};
+    p.name = get('Client name'); p.dob = get('Date of birth'); p.insurance = get('Insurance');
+    p.referral = get('Referral source'); p.screenedBy = get('Screened by'); p.housing = get('Housing'); p.bed = get('Confirm bed availability');
+    p.program = get('Program wanted'); p.allergiesYN = get('Any allergies'); p.allergies = get('Which allergies') || get('Allergies');
+    p.substances = get('Used in the last'); p.lastUse = get('Date of last use'); p.symptoms = get('Symptoms affecting daily life');
+    p.pregnant = get('Pregnant or possibly'); p.phone = get('Client phone') || get('Phone');
+    var g = (p.housing + ' ' + p.bed).toLowerCase();
+    p.gender = /\bfemale\b/.test(g) ? 'F' : /\bmale\b/.test(g) ? 'M' : '';
+    return p;
+  }
+  function textToLines(txt) {
+    return String(txt || '').replace(/\r/g, '').split('\n').map(function (l) {
+      var parts = l.split(/\t| {2,}| \| /).map(function (x) { return x.trim(); }).filter(Boolean);
+      return parts;
+    }).filter(function (x) { return x.length; });
+  }
+
+  // ----- contract map (Mendy's table, tenant findings 23 Nov 2026) -----
+  function pickContract(v, demo) {
+    var t = (v.insurance + ' ' + v.plan + ' ' + v.planType).toLowerCase();
+    var res = { id: '', name: '', program: '', flags: [] };
+    if (/medicare|empower|summit|\buhc\b|united|optum|\bumr\b|aetna|cigna|anthem/.test(t)) { res.stop = 'This plan (' + v.insurance + ') isn\'t in the contract table yet. Ask Mendy which contract to use.'; return res; }
+    if (/caresource/.test(t)) { res.id = '70'; res.name = 'Caresource Arkansas'; res.program = 'PHP'; }
+    else if (/total\s*care|\batc\b/.test(t)) { res.id = '60'; res.name = 'Arkansas Total Care'; res.program = 'PHP'; }
+    else if (/ambetter|celtic|qualchoice/.test(t)) { res.id = '27'; res.name = 'Ambetter of Arkansas'; res.program = 'PHP'; }
+    else if (/health\s*advantage|arkansas\s*blue|blue\s*cross.*arkansas|arkansas.*blue\s*cross|bcbs\s*(of\s*)?(ar|arkansas)\b|arhome.*(bcbs|blue)/.test(t)) { res.id = '3'; res.name = 'BCBS Arkansas'; res.program = 'PHP'; }
+    else if (/medicaid|fee.for.service|\barkids\b/.test(t)) { res.id = '43'; res.name = 'Medicaid Arkansas'; res.program = 'IOP'; res.flags.push('The VOB says Medicaid only. A PASSE or ARHOME carrier would show in MMIS, not the VOB. If one shows up, the payer and program change (PHP).'); }
+    else { res.stop = 'The VOB insurance (' + (v.insurance || 'blank') + ') doesn\'t match the contract table. Ask Mendy which contract to use.'; return res; }
+    return res;
+  }
+
+  // ----- program by insurance (CrossHope's rule) -----
+  // Medicaid Arkansas (straight Medicaid, contract 43: not a PASSE, Ambetter,
+  // CareSource or Blue plan) goes to IOP. Every other payer goes to PHP.
+  var RULE_IOP_CONTRACT = '43';
+
+  // The same name test LS Forms uses on the census payer name.
+  function isStraightMedicaid(payerName) {
+    var n = String(payerName || '');
+    return /medicaid/i.test(n) && !/passe|caresource|total care|ambetter|blue/i.test(n);
+  }
+  // 'IOP' or 'PHP' for a LightningStep program name ("IOP", "PHP", "IOP. 1", "PHP."), '' for anything else.
+  function programType(programName) {
+    var p = String(programName || '').trim();
+    return /^IOP\b/i.test(p) ? 'IOP' : /^PHP\b/i.test(p) ? 'PHP' : '';
+  }
+  // What a VOB or prescreen asked for: '' (nothing), 'IOP', 'PHP', 'EITHER' (both named) or 'OTHER'.
+  // TODO(live): check the real answer choices of "Program wanted" on the CrossHope Phone Prescreen (Jotform)
+  // against this list, so a normal PHP or IOP answer never reads as OTHER and "Ask Mendy" stops only when it should.
+  // OTHER means it names another kind of care (outpatient, OBOT and so on), or names neither IOP nor PHP.
+  function requestedProgram(text) {
+    var s = String(text || '').toLowerCase().replace(/\s+/g, ' ').trim();
+    if (!s || /^(n\/?a|none|no|not sure|unsure|unknown|undecided|tbd|\?+)\.?$/.test(s)) return '';
+    var iop = false, php = false;
+    var rest = s.replace(/intensive[\s-]*out[\s-]*patient|\biop\b/g, function () { iop = true; return ' '; })
+      .replace(/partial[\s-]*hospitali[sz]ation|\bphp\b/g, function () { php = true; return ' '; });
+    if (/out[\s-]*patient|\bop\b|\bobot\b|\bmat\b|suboxone|detox|residential|\bin[\s-]?patient\b|\bgaba\b|springs|nursing/.test(rest)) return 'OTHER';
+    if (iop && php) return 'EITHER';
+    if (iop) return 'IOP';
+    if (php) return 'PHP';
+    return 'OTHER';
+  }
+  // c: what pickContract returned. v: the parsed VOB. pre: the parsed prescreen.
+  // Returns { program: 'IOP' | 'PHP' | '', reason: one plain sentence, stop: '' or why to stop, note: '' or a warning }.
+  function programRule(c, v, pre) {
+    c = c || {}; v = v || {}; pre = pre || {};
+    var res = { program: '', reason: '', stop: '', note: '' };
+    var asks = [['VOB', v.program], ['prescreen', pre.program]], wanted = [];
+    for (var i = 0; i < asks.length; i++) {
+      var r = requestedProgram(asks[i][1]);
+      if (r === 'OTHER') { res.stop = 'The ' + asks[i][0] + ' asks for "' + String(asks[i][1]).trim() + '". New patient only admits to IOP or PHP. Ask Mendy.'; return res; }
+      if (r === 'IOP' || r === 'PHP') wanted.push([asks[i][0], r]);
+    }
+    if (!c.id) return res; // no contract: pickContract already said why
+    res.program = String(c.id) === RULE_IOP_CONTRACT ? 'IOP' : 'PHP';
+    res.reason = res.program === 'IOP' ? 'Medicaid Arkansas goes to IOP.' : (c.name || 'This payer') + ' is not Medicaid Arkansas, so it goes to PHP.';
+    var other = wanted.filter(function (x) { return x[1] !== res.program; })[0];
+    if (other) res.note = 'The ' + other[0] + ' asked for ' + other[1] + '. CrossHope\'s rule picks ' + res.program + ' for this insurance. Change it only if Mendy said so.';
+    return res;
+  }
+
+  // ----- Chart check: reading what LightningStep sends back (no page needed) -----
+  // Each of these takes the text of a LightningStep page (or a Document, whose HTML is taken) or an already
+  // parsed JSON answer, and hands back only the few plain facts evaluateChart() needs. What the pages and lists
+  // look like was seen on the live site on 5 Dec 2026 (read only, on a test chart). No member ID, policy
+  // number, diagnosis or consent title leaves these functions, except the consent name used for matching.
+  function htmlOf(src) {
+    if (typeof src === 'string') return src;
+    if (src && src.documentElement && typeof src.documentElement.outerHTML === 'string') return src.documentElement.outerHTML;
+    if (src && typeof src.outerHTML === 'string') return src.outerHTML;
+    return '';
+  }
+  // The page without its scripts, styles and comments, so a name written inside a script is never taken for a tag.
+  function pageHtml(src) { return htmlOf(src).replace(/<(script|style)\b[\s\S]*?<\/\1\s*>/gi, ' ').replace(/<!--[\s\S]*?-->/g, ' '); }
+  // The words in a piece of HTML: tags out, the common entities turned back, spaces squeezed.
+  function htmlText(h) {
+    return String(h == null ? '' : h).replace(/<[^>]*>/g, ' ')
+      .replace(/&nbsp;|&#160;|&#xa0;/gi, ' ').replace(/&lt;/gi, '<').replace(/&gt;/gi, '>').replace(/&quot;/gi, '"').replace(/&#0*39;|&apos;/gi, '\'').replace(/&amp;/gi, '&')
+      .replace(/\s+/g, ' ').trim();
+  }
+  var TAG_REST = '\\b(?:[^>"\']|"[^"]*"|\'[^\']*\')*>'; // the rest of an opening tag: a ">" inside quotes does not end it
+  // The attributes of one opening tag as { name: value }, names in lower case. An attribute with no value gives ''.
+  function tagAttrs(tag) {
+    var out = {}, m, re = /([^\s"'<>\/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+    var body = String(tag).replace(/^<[^\s>\/]+/, '').replace(/\/?>$/, '');
+    while ((m = re.exec(body))) out[m[1].toLowerCase()] = m[2] != null ? m[2] : m[3] != null ? m[3] : m[4] != null ? m[4] : '';
+    return out;
+  }
+  // The first <name> tag with that id (and that type, when one is given): { end, attrs }, or null. `end` is where its inside starts.
+  function tagById(html, name, id, type) {
+    var re = new RegExp('<' + name + TAG_REST, 'gi'), m, a;
+    while ((m = re.exec(html))) {
+      a = tagAttrs(m[0]);
+      if (a.id === id && (!type || String(a.type || '').toLowerCase() === type)) return { end: m.index + m[0].length, attrs: a };
+    }
+    return null;
+  }
+  // The inside of an element, from the end of its opening tag to its own closing tag (tags of the same name inside
+  // it are counted). null when the closing tag is not there.
+  function innerOf(html, name, from) {
+    var re = new RegExp('<(/?)' + name + TAG_REST, 'gi'), depth = 1, m;
+    re.lastIndex = from;
+    while ((m = re.exec(html))) { depth += m[1] ? -1 : 1; if (!depth) return html.slice(from, m.index); }
+    return null;
+  }
+  // The rows of a table part, each as the list of its cells' HTML. Still works when a closing </td> or </tr> is left out.
+  function rowCells(part) {
+    return String(part || '').split(new RegExp('<tr' + TAG_REST, 'i')).slice(1).map(function (tr) {
+      return tr.replace(/<\/tr\s*>[\s\S]*$/i, '').split(new RegExp('<t[dh]' + TAG_REST, 'i')).slice(1).map(function (c) { return c.replace(/<\/t[dh]\s*>[\s\S]*$/i, ''); });
+    });
+  }
+
+  // The payer table on the chart page (GET /client/index/<client>?section=finance): table#tblpayors.
+  // Columns are found by their heading words, never by position. Headings seen live, in order: Date, Type, Payor,
+  // Effective Date, Priority, Benefit Requested/Verified?, Active?, Policy, Created By Patient, then the links
+  // (/payor/<id>/edit, /payor/<id>, /payor/print/<id>). The Policy column is the policy number: it is never read.
+  // Returns [{ id, type, name, priority, primary, active, listVerified }], one per payer. listVerified is the part
+  // after the "/" in "No/No". Returns null when the table, or its Payor, Priority or Active? heading, is not there.
+  // TODO(live): a chart with NO payer was not seen. This takes it to be zero body rows, or one row with no
+  // /payor/<id> link (such a row is skipped). Check that on a chart with no payer, and what the census row's
+  // `payor` shows for it. The inquiry page's Payers list (the fallback count in readPayerCount) needs the same check.
+  function parsePayerRows(src) {
+    var html = pageHtml(src), t = tagById(html, 'table', 'tblpayors');
+    var inner = t ? innerOf(html, 'table', t.end) : null;
+    if (inner == null) return null;
+    var head = (inner.match(/<thead\b[^>]*>([\s\S]*?)<\/thead\s*>/i) || [])[1] || '';
+    var body = (inner.match(/<tbody\b[^>]*>([\s\S]*?)<\/tbody\s*>/i) || [])[1];
+    if (body == null) body = inner.replace(/<thead\b[^>]*>[\s\S]*?<\/thead\s*>/i, '');
+    var heads = (rowCells(head)[0] || []).map(htmlText);
+    var col = function (re) { for (var i = 0; i < heads.length; i++) if (re.test(heads[i])) return i; return -1; };
+    var cType = col(/^type$/i), cName = col(/^pay[oe]rs?$/i), cPri = col(/^priority$/i), cVer = col(/verified/i), cAct = col(/^active\b/i);
+    if (cName < 0 || cPri < 0 || cAct < 0) return null;
+    var yn = function (s) { return /^yes$/i.test(s) ? true : /^no$/i.test(s) ? false : null; };
+    var cell = function (cells, i) { return i < 0 ? '' : htmlText(cells[i]); };
+    var out = [];
+    rowCells(body).forEach(function (cells) {
+      var id = (cells.join(' ').match(/\/payor\/(?:print\/)?(\d+)/) || [])[1];
+      if (!id) return; // "No data available in table", or any row that is not a payer
+      var pri = cell(cells, cPri), ver = cell(cells, cVer);
+      out.push({ id: id, type: cell(cells, cType), name: cell(cells, cName), priority: pri, primary: /^primary$/i.test(pri), active: yn(cell(cells, cAct)), listVerified: ver.indexOf('/') > -1 ? yn(ver.split('/').pop().trim()) : null });
+    });
+    return out;
+  }
+
+  // The payer's own page (GET /payor/<id>, the view page). Seen live: select#planpriority (the chosen option reads
+  // "Primary"), input#memberidnumber (it has a value when a member ID is saved) and input#isverified, a checkbox
+  // (ticked when "I have verified this benefit" is ticked). Only yes or no leaves this function: the member ID is
+  // never kept, and the policy number box on the same page is never read.
+  // Returns { hasMemberId: true or false, verified: true, false or null (no such box), priority: the chosen words },
+  // or { unknown: true } when the page has no member ID box at all (so it is not a payer's page).
+  function parsePayerView(src) {
+    var html = pageHtml(src), member = tagById(html, 'input', 'memberidnumber');
+    if (!member) return { unknown: true };
+    var box = tagById(html, 'input', 'isverified', 'checkbox'), sel = tagById(html, 'select', 'planpriority');
+    var opts = sel ? (innerOf(html, 'select', sel.end) || '').split(/(?=<option\b)/i).filter(function (o) { return /^<option\b/i.test(o); }) : [];
+    var chosen = opts.filter(function (o) { return 'selected' in tagAttrs((o.match(new RegExp('^<option' + TAG_REST, 'i')) || [''])[0]); })[0] || opts[0] || '';
+    return { hasMemberId: /\S/.test(member.attrs.value || ''), verified: box ? 'checked' in box.attrs : null, priority: htmlText(chosen.replace(/<\/option\s*>[\s\S]*$/i, '')) };
+  }
+
+  // The emergency contact box on the same chart page: the element with class ls-emergency-container.
+  // Seen live with no contact: its words are "Emergency Contact No Emergency Contact Listed".
+  // Returns { list: [] } for that, { list: [{ emergency: true }] } when it says anything else after the heading,
+  // and { unknown: true } when the box is not in the page or holds only the heading.
+  // TODO(live): what this box shows when an emergency contact EXISTS was not seen. Any other words after the
+  // heading are taken as "has one" (one entry, however many there are). Check it on a chart with one emergency
+  // contact, with two, and with a contact that is not an emergency contact. (table#tblcontacts on the same page
+  // has no emergency column, so it is not used.)
+  function parseEmergency(src) {
+    var html = pageHtml(src), key = 'ls-emergency-container', at = -1;
+    while ((at = html.indexOf(key, at + 1)) > -1) {
+      var lt = html.lastIndexOf('<', at);
+      var m = lt > -1 ? html.slice(lt, lt + 4000).match(new RegExp('^<([a-z][a-z0-9-]*)' + TAG_REST, 'i')) : null;
+      if (!m || lt + m[0].length <= at) continue; // the word is not inside an opening tag
+      if ((' ' + String(tagAttrs(m[0])['class'] || '').replace(/\s+/g, ' ') + ' ').indexOf(' ' + key + ' ') < 0) continue;
+      var inner = innerOf(html, m[1], lt + m[0].length);
+      if (inner == null) return { unknown: true };
+      var rest = htmlText(inner).replace(/^emergency\s+contacts?\b\s*:?\s*/i, '');
+      if (!rest) return { unknown: true };
+      return /^no\s+emergency\s+contacts?\s+listed\b/i.test(rest) ? { list: [] } : { list: [{ emergency: true }] };
+    }
+    return { unknown: true };
+  }
+
+  // The diagnosis list (GET /clientdx/profile/records/<client>?clientId=<client>, JSON). Seen live:
+  // { recordsTotal, data: [{ priority_id: 1, priority: "Primary", isactive: 1, is_inactive: 0, ... }] }.
+  // Returns { primary: true } when an active row is the Primary one, { primary: false } when none is, and
+  // { unknown: true } when the answer is not that list. The diagnosis itself is never kept.
+  function pickPrimaryDiagnosis(json) {
+    if (!json || !Array.isArray(json.data)) return { unknown: true };
+    var primary = json.data.some(function (d) {
+      if (!d) return false;
+      var off = String(d.is_inactive) === '1' || String(d.isactive) === '0';
+      return !off && (String(d.priority_id) === '1' || /^primary$/i.test(htmlText(d.priority)));
+    });
+    // Not found, and the list says there are more rows than it sent: don't guess.
+    if (!primary && Math.max(Number(json.recordsTotal) || 0, Number(json.recordsFiltered) || 0) > json.data.length) return { unknown: true };
+    return { primary: primary };
+  }
+
+  // The consent list (POST /listconsent/getconsents, JSON): { data: [{ id, datedoc, status, button, title }] }.
+  // Status words seen live: "Signed" and "Completed" (both mean signed), "Not Signed", "Initiated", "Expired".
+  // Returns { list: [{ name, signed: true, false or null (a status word not seen before), expired: true or false }] }.
+  // A title can hold another person's name ("Release of Information: <a person's name>"). That part is cut off
+  // here. What is left is kept only so evaluateChart() can match it. It must never be shown, logged or stored.
+  function parseConsents(json) {
+    if (!json || !Array.isArray(json.data)) return { unknown: true };
+    return { list: json.data.filter(Boolean).map(function (c) {
+      var status = htmlText(c.status).toLowerCase();
+      return {
+        name: htmlText(c.title).replace(/^(release\s+of\s+information)\s*:[\s\S]*$/i, '$1'),
+        signed: /^(signed|completed)$/.test(status) ? true : /^(not signed|initiated|expired)$/.test(status) ? false : null,
+        expired: status === 'expired'
+      };
+    }) };
+  }
+
+  // The appointments list (GET /api/v1/inquiries/<inquiry>/appointments?timeframe=upcoming, JSON):
+  // { data: [{ start_date: "YYYY-MM-DD", start_time: "HH:MM:SS", status, ... }], meta: { total } }.
+  // nowIso is the time now at the clinic, "YYYY-MM-DDTHH:MM" (the list's times are clinic times).
+  // Returns { next: "YYYY-MM-DDTHH:MM" } for the soonest one still to come, { next: null } when there is none,
+  // and { unknown: true } when the answer is not that list. An appointment that is deleted, a no-show, cancelled
+  // by the client or the office, or completed does not count; nor does one that is not in the future.
+  function pickNextAppointment(json, nowIso) {
+    var now = String(nowIso || '').replace(' ', 'T').slice(0, 16);
+    if (!json || !Array.isArray(json.data) || !/^\d{4}-\d{2}-\d{2}/.test(now)) return { unknown: true };
+    if (now.length < 16) now = now.slice(0, 10) + 'T00:00';
+    var gone = /^(deleted|noshow|client_cancelled|office_cancelled|completed)$/, best = '';
+    json.data.forEach(function (a) {
+      if (!a || gone.test(String(a.status || '').trim().toLowerCase())) return;
+      var d = String(a.start_date || '').slice(0, 10), t = String(a.start_time || '').match(/^(\d{1,2}):(\d{2})/);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) return;
+      var when = d + (t ? 'T' + ('0' + t[1]).slice(-2) + ':' + t[2] : '');
+      if (t ? when <= now : d < now.slice(0, 10)) return; // already past (with no time given, today still counts)
+      if (!best || (when + 'T00:00').slice(0, 16) < (best + 'T00:00').slice(0, 16)) best = when;
+    });
+    // Nothing found, and the list says there are more rows than it sent: don't guess.
+    if (!best && json.meta && Number(json.meta.total) > json.data.length) return { unknown: true };
+    return { next: best || null };
+  }
+
+  // ----- Chart check: the rules (no page needed) -----
+  // data = { ids: { clientId, inquiryId },
+  //   admission:    { admitted, program, since, payerName, openAdmission } or { unknown: true },
+  //   payers:       { count, censusPayerName, list: [{ name, primary, verified, hasMemberId }] or null } or { unknown: true },
+  //   contacts:     { list: [{ emergency }] } or { unknown: true },
+  //   allergies:    { count, nkda } or { unknown: true },
+  //   diagnosis:    { primary } or { unknown: true },
+  //   consents:     { list: [{ name, signed, expired }] } or { unknown: true },
+  //   appointments: { next: '2026-12-08T09:00' or null } or { unknown: true } }
+  // payers.list holds the ACTIVE payers only; payers.count is every payer row on the chart.
+  // A member ID is never passed in: only hasMemberId (true or false). A consent name is only matched, never shown.
+  // Returns [{ id, label, status: 'ok' | 'missing' | 'warn', detail, fixUrl }].
+  function evaluateChart(data) {
+    data = data || {};
+    var ids = data.ids || {}, cid = ids.clientId ? String(ids.clientId) : '', inq = ids.inquiryId ? String(ids.inquiryId) : '';
+    var chart = function (section) { return cid ? '/client/index/' + cid + (section ? '?section=' + section : '') : (inq ? '/inquiry/show/' + inq : ''); };
+    var payersUrl = inq ? '/inquiry/show/' + inq + '?section=payors' : chart('');
+    var unk = function (x) { return !x || x.unknown === true; };
+    var out = [];
+    var add = function (id, label, status, detail, fixUrl) { out.push({ id: id, label: label, status: status, detail: detail, fixUrl: fixUrl || '' }); };
+    var cant = function (id, label, hint, fixUrl) { add(id, label, 'warn', 'Couldn\'t check. ' + hint, fixUrl); };
+
+    // 1. admitted and in a program
+    var A = data.admission, L1 = 'Admitted and in a program';
+    if (unk(A)) cant('admitted', L1, 'Open the chart and look.', chart(''));
+    else if (!A.admitted) add('admitted', L1, 'missing', 'Not on today\'s census. This person is not admitted yet, or was already discharged.', inq ? '/inquiry/show/' + inq : chart(''));
+    else if (!String(A.program || '').trim()) add('admitted', L1, 'missing', 'Admitted, but no program shows.', chart(''));
+    else if (A.openAdmission === false) add('admitted', L1, 'warn', 'On the census in ' + A.program + ', but the admissions list shows no open admission. Ask Mendy.', chart(''));
+    else add('admitted', L1, 'ok', 'In ' + A.program + (A.since ? ' since ' + A.since : '') + '.', '');
+
+    // 2. program fits the insurance (a warning only, never an error)
+    var L2 = 'Program fits the insurance';
+    var P = data.payers;
+    // The primary payer's own name, when the chart's payer table was read. Else the name on the census row.
+    var prim = !unk(P) && Array.isArray(P.list) ? P.list.filter(function (p) { return p && p.primary === true; })[0] : null;
+    var payerName = (prim && String(prim.name || '').trim()) || (!unk(A) && A.payerName) || (!unk(P) && P.censusPayerName) || '';
+    if (unk(A)) cant('program-rule', L2, 'Open the chart and look.', '');
+    else if (!A.admitted || !String(A.program || '').trim()) add('program-rule', L2, 'warn', 'Nothing to check until the patient is admitted.', '');
+    else if (!programType(A.program)) add('program-rule', L2, 'ok', 'In ' + A.program + '. The IOP and PHP rule does not cover this program.', '');
+    else if (!payerName) cant('program-rule', L2, 'No insurance name shows on the chart or the census.', '');
+    else {
+      var want = isStraightMedicaid(payerName) ? 'IOP' : 'PHP', have = programType(A.program);
+      var why = want === 'IOP' ? 'Medicaid Arkansas goes to IOP.' : 'Every payer except Medicaid Arkansas goes to PHP.';
+      if (have === want) add('program-rule', L2, 'ok', why, '');
+      else add('program-rule', L2, 'warn', 'This patient is in ' + have + ' with ' + payerName + '. ' + why + ' Don\'t change it yourself. Ask Mendy.', '');
+    }
+
+    // 3 and 4. primary insurance, verified, member ID
+    var L3 = 'Primary insurance is on the chart and verified', L4 = 'Member ID is on the primary insurance';
+    if (unk(P)) { cant('payer', L3, 'Open the insurance page and look.', payersUrl); cant('member-id', L4, 'Open the insurance page and look.', payersUrl); }
+    else if (!Array.isArray(P.list)) {
+      if (P.count === 0 && !payerName) { add('payer', L3, 'missing', 'No insurance is on the chart.', payersUrl); add('member-id', L4, 'missing', 'No insurance is on the chart.', payersUrl); }
+      else { cant('payer', L3, 'Open the insurance page. Check that one says Primary and Verified.', payersUrl); cant('member-id', L4, 'Open the primary insurance and check that the member ID is filled in.', payersUrl); }
+    } else {
+      if (!P.list.length) add('payer', L3, 'missing', P.count > 0 ? 'No active insurance is on the chart.' : 'No insurance is on the chart.', payersUrl);
+      else if (!prim) add('payer', L3, 'missing', 'No insurance is marked Primary.', payersUrl);
+      else if (prim.verified === false) add('payer', L3, 'missing', (prim.name || 'The primary insurance') + ' is not marked Verified.', payersUrl);
+      else if (prim.verified !== true) cant('payer', L3, 'Open the primary insurance and check that it says Verified.', payersUrl);
+      else add('payer', L3, 'ok', (prim.name || 'The primary insurance') + ' is Primary and Verified.', '');
+      if (!prim) add('member-id', L4, 'missing', 'There is no primary insurance to hold a member ID.', payersUrl);
+      else if (prim.hasMemberId === true) add('member-id', L4, 'ok', 'A member ID is filled in.', '');
+      else if (prim.hasMemberId === false) add('member-id', L4, 'missing', 'The member ID is blank.', payersUrl);
+      else cant('member-id', L4, 'Open the primary insurance and check that the member ID is filled in.', payersUrl);
+    }
+
+    // 5. emergency contact
+    var C = data.contacts, L5 = 'Emergency contact';
+    if (unk(C) || !Array.isArray(C.list)) cant('emergency-contact', L5, 'Open Contacts on the chart and look.', chart('contacts'));
+    else {
+      var ec = C.list.filter(function (c) { return c && c.emergency === true; }).length;
+      if (ec) add('emergency-contact', L5, 'ok', ec === 1 ? 'An emergency contact is on the chart.' : ec + ' emergency contacts are on the chart.', '');
+      else add('emergency-contact', L5, 'missing', 'No emergency contact yet.', chart('contacts'));
+    }
+
+    // 6. allergies (NKDA counts)
+    var G = data.allergies, L6 = 'Allergies are recorded';
+    if (unk(G) || typeof G.count !== 'number') cant('allergies', L6, 'Open the Medical section on the chart and look.', chart('medicalassess'));
+    else if (G.count > 0) add('allergies', L6, 'ok', G.nkda ? '"No known allergies" (NKDA) is recorded.' : (G.count === 1 ? 'One allergy is recorded.' : G.count + ' allergies are recorded.'), '');
+    else add('allergies', L6, 'missing', 'Nothing is recorded. Add the allergies, or NKDA if there are none.', chart('medicalassess'));
+
+    // 7. primary diagnosis (a warning only: the clinician adds it)
+    var X = data.diagnosis, L7 = 'Primary diagnosis';
+    if (unk(X) || typeof X.primary !== 'boolean') cant('diagnosis', L7, 'The clinician adds this.', '');
+    else if (X.primary) add('diagnosis', L7, 'ok', 'A primary diagnosis is on the chart.', '');
+    else add('diagnosis', L7, 'warn', 'No primary diagnosis yet. The clinician adds this.', '');
+
+    // 8. consents
+    var S = data.consents, consentsUrl = chart('consents');
+    // Each: id, label, what a matching name looks like, the plain name, and (ROI only) what does NOT count.
+    // "Custom Consent for Emergency Treatment Emergency ROI" is the emergency treatment consent, not a release.
+    var wantConsents = [
+      ['consent-roi', 'Release of Information is signed', /release\s+of\s+information|\broi\b/i, 'Release of Information', /emergency\s+treatment/i],
+      ['consent-financial', 'Financial agreement is signed (in or out of network)', /financial\s+agreement/i, 'financial agreement'],
+      ['consent-telehealth', 'Telehealth Consent is signed', /tele\s*-?\s*health/i, 'Telehealth Consent']
+    ];
+    wantConsents.forEach(function (w) {
+      if (unk(S) || !Array.isArray(S.list)) { cant(w[0], w[1], 'Open Consents on the chart and look.', consentsUrl); return; }
+      var hits = S.list.filter(function (c) { var n = String((c && c.name) || ''); return !!c && w[2].test(n) && !(w[4] && w[4].test(n)); });
+      if (hits.some(function (c) { return c.signed === true; })) add(w[0], w[1], 'ok', 'Signed.', '');
+      else if (hits.length && hits.every(function (c) { return c.signed === false; })) add(w[0], w[1], 'missing', hits.some(function (c) { return c.expired === true; }) ? 'It is on the chart but it is expired or not signed.' : 'It was started but is not signed yet.', consentsUrl);
+      else if (hits.length) cant(w[0], w[1], 'A ' + w[3] + ' is on the chart. Open Consents and check that it is signed.', consentsUrl);
+      else add(w[0], w[1], 'missing', 'Not on the chart yet.', consentsUrl);
+    });
+
+    // 9. next appointment
+    // The Fix link is LightningStep's calendar (the chart's own list is /client/index/<client>?section=scheduling).
+    var T = data.appointments, L9 = 'Next appointment is booked', calUrl = '/calendar';
+    if (unk(T) || T.next === undefined) cant('appointment', L9, 'Open the calendar and look.', calUrl);
+    else if (T.next) {
+      var m = String(T.next).match(/^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{1,2}:\d{2}))?/);
+      add('appointment', L9, 'ok', 'Next appointment: ' + (m ? m[2] + '/' + m[3] + '/' + m[1] + (m[4] ? ' at ' + t12(m[4]) : '') : String(T.next)) + '.', '');
+    } else add('appointment', L9, 'missing', 'No appointment is booked. Book it on the calendar.', calUrl);
+
+    return out;
+  }
+
+// Minimal text extractor for Chrome/Skia PDFs (Jotform prescreen). No outside code.
+// pdfText(bytes: Uint8Array, inflate: async (Uint8Array) => Uint8Array) -> array of lines,
+// each line = array of {x, s} chunks sorted left to right; caller joins.
+async function pdfText(bytes, inflate) {
+  const latin = new TextDecoder('latin1').decode(bytes);
+  const objs = {};
+  const re = /(\d+)\s+0\s+obj\b/g;
+  let m;
+  const starts = [];
+  while ((m = re.exec(latin))) starts.push([+m[1], m.index + m[0].length]);
+  for (let i = 0; i < starts.length; i++) {
+    const [num, s] = starts[i];
+    const e = latin.indexOf('endobj', s);
+    const body = latin.slice(s, e);
+    const o = { dict: body, stream: null };
+    const si = body.indexOf('stream');
+    if (si >= 0 && /\/Length/.test(body.slice(0, si))) {
+      let ds = s + si + 6;
+      if (latin[ds] === '\r') ds++;
+      if (latin[ds] === '\n') ds++;
+      const lenM = body.slice(0, si).match(/\/Length\s+(\d+)(\s+0\s+R)?/);
+      let len;
+      if (lenM && !lenM[2]) len = +lenM[1];
+      else len = latin.indexOf('endstream', ds) - ds;
+      o.dict = body.slice(0, si);
+      o.raw = bytes.subarray(ds, ds + len);
+    }
+    objs[num] = o;
+  }
+  const getStream = async (n) => {
+    const o = objs[n];
+    if (!o || !o.raw) return '';
+    if (o.text != null) return o.text;
+    let b = o.raw;
+    if (/\/FlateDecode/.test(o.dict)) b = await inflate(b);
+    o.text = new TextDecoder('latin1').decode(b);
+    return o.text;
+  };
+  const hex2 = (h) => { const a = []; for (let i = 0; i + 1 < h.length; i += 2) a.push(parseInt(h.substr(i, 2), 16)); return a; };
+  const cmapCache = {};
+  const cmap = async (n) => {
+    if (cmapCache[n]) return cmapCache[n];
+    const t = await getStream(n);
+    const map = {}; let bytesPer = 2;
+    const cs = t.match(/begincodespacerange\s*<([0-9a-fA-F]+)>/); if (cs) bytesPer = cs[1].length / 2;
+    t.replace(/beginbfchar([\s\S]*?)endbfchar/g, (_, blk) => {
+      blk.replace(/<([0-9a-fA-F]+)>\s*<([0-9a-fA-F]+)>/g, (__, a, b) => { map[parseInt(a, 16)] = uni(b); return ''; });
+      return '';
+    });
+    t.replace(/beginbfrange([\s\S]*?)endbfrange/g, (_, blk) => {
+      blk.replace(/<([0-9a-fA-F]+)>\s*<([0-9a-fA-F]+)>\s*(<([0-9a-fA-F]+)>|\[([^\]]*)\])/g, (__, a, b, c, d, arr) => {
+        const lo = parseInt(a, 16), hi = parseInt(b, 16);
+        if (d) { let base = parseInt(d, 16); for (let k = lo; k <= hi; k++) map[k] = String.fromCodePoint(base + k - lo); }
+        else { const items = arr.match(/<([0-9a-fA-F]+)>/g) || []; items.forEach((it, j) => { map[lo + j] = uni(it.slice(1, -1)); }); }
+        return '';
+      });
+      return '';
+    });
+    return (cmapCache[n] = { map, bytesPer });
+  };
+  function uni(h) { let s = ''; for (let i = 0; i + 3 < h.length + 1 && i < h.length; i += 4) s += String.fromCharCode(parseInt(h.substr(i, 4), 16)); return s; }
+  const ref = (dict, key) => { const r = dict.match(new RegExp('/' + key + '\\s+(\\d+)\\s+0\\s+R')); return r ? +r[1] : null; };
+  const dictOf = (txt, key) => { // inline dict after /Key << ... >>
+    const i = txt.indexOf('/' + key); if (i < 0) return null;
+    let j = txt.indexOf('<<', i); if (j < 0) return null;
+    // if a ref comes first, follow it
+    const between = txt.slice(i + key.length + 1, j);
+    const r = between.match(/^\s*(\d+)\s+0\s+R/);
+    if (r) return objs[+r[1]] ? objs[+r[1]].dict : null;
+    let depth = 0, k = j;
+    for (; k < txt.length; k++) { if (txt.startsWith('<<', k)) { depth++; k++; } else if (txt.startsWith('>>', k)) { depth--; k++; if (!depth) break; } }
+    return txt.slice(j, k + 1);
+  };
+  // pages in order
+  const pages = Object.keys(objs).map(Number).filter(n => /\/Type\s*\/Page\b(?!s)/.test(objs[n].dict)).sort((a, b) => a - b);
+  // order by Kids if available
+  const root = Object.values(objs).find(o => /\/Type\s*\/Pages\b/.test(o.dict) && !/\/Parent/.test(o.dict));
+  let order = pages;
+  if (root) {
+    const flat = [];
+    const walk = (d) => { const k = d.match(/\/Kids\s*\[([^\]]*)\]/); if (!k) return; (k[1].match(/(\d+)\s+0\s+R/g) || []).forEach(x => { const n = +x.split(/\s+/)[0]; const o = objs[n]; if (!o) return; if (/\/Type\s*\/Pages\b/.test(o.dict)) walk(o.dict); else flat.push(n); }); };
+    walk(root.dict);
+    if (flat.length) order = flat;
+  }
+  const lines = [];
+  let pageOffset = 0;
+  for (const pn of order) {
+    const pd = objs[pn].dict;
+    const res = dictOf(pd, 'Resources') || '';
+    const fontDict = dictOf(res, 'Font') || '';
+    const fonts = {};
+    (fontDict.match(/\/([A-Za-z0-9_.+-]+)\s+(\d+)\s+0\s+R/g) || []).forEach(x => { const mm = x.match(/\/([A-Za-z0-9_.+-]+)\s+(\d+)/); const fo = objs[+mm[2]]; const tu = fo && ref(fo.dict, 'ToUnicode'); fonts[mm[1]] = tu; });
+    const cRefs = [];
+    const cm = pd.match(/\/Contents\s*(\[([^\]]*)\]|(\d+)\s+0\s+R)/);
+    if (cm) { if (cm[3]) cRefs.push(+cm[3]); else (cm[2].match(/(\d+)\s+0\s+R/g) || []).forEach(x => cRefs.push(+x.split(/\s+/)[0])); }
+    let content = '';
+    for (const c of cRefs) content += (await getStream(c)) + '\n';
+    // tokenize
+    const toks = content.match(/<[0-9a-fA-F\s]*>|\((?:\\.|[^\\)])*\)|\[|\]|\/[^\s/\[\]()<>]+|-?\d*\.?\d+|[A-Za-z'"*]+/g) || [];
+    let stack = [], arr = null, font = null, fsize = 10, ctm = [1, 0, 0, 1, 0, 0], tm = [1, 0, 0, 1, 0, 0], tlm = [1, 0, 0, 1, 0, 0];
+    const gstack = [];
+    const mul = (a, b) => [a[0] * b[0] + a[1] * b[2], a[0] * b[1] + a[1] * b[3], a[2] * b[0] + a[3] * b[2], a[2] * b[1] + a[3] * b[3], a[4] * b[0] + a[5] * b[2] + b[4], a[4] * b[1] + a[5] * b[3] + b[5]];
+    const chunks = [];
+    const emit = async (hexes) => {
+      if (!font || !fonts[font]) return;
+      const cmp = await cmap(fonts[font]);
+      let s = '';
+      for (const h of hexes) { const b = hex2(h.replace(/\s/g, '')); for (let i = 0; i + cmp.bytesPer <= b.length; i += cmp.bytesPer) { let code = 0; for (let k = 0; k < cmp.bytesPer; k++) code = code * 256 + b[i + k]; s += cmp.map[code] != null ? cmp.map[code] : ''; } }
+      if (!s) return;
+      const p = mul(tm, ctm);
+      const sz = Math.abs(fsize * Math.hypot(p[0], p[1])) || 10;
+      chunks.push({ x: p[4], y: pageOffset - p[5], s, sz });
+    };
+    for (const t of toks) {
+      if (t === '[') { arr = []; continue; }
+      if (t === ']') { stack.push(arr); arr = null; continue; }
+      if (arr) { arr.push(t); continue; }
+      if (/^[A-Za-z'"*]+$/.test(t)) {
+        const op = t, a = stack; stack = [];
+        if (op === 'q') gstack.push(ctm.slice());
+        else if (op === 'Q') ctm = gstack.pop() || [1, 0, 0, 1, 0, 0];
+        else if (op === 'cm') ctm = mul(a.slice(-6).map(Number), ctm);
+        else if (op === 'BT') { tm = [1, 0, 0, 1, 0, 0]; tlm = tm.slice(); }
+        else if (op === 'Tm') { tm = a.slice(-6).map(Number); tlm = tm.slice(); }
+        else if (op === 'Td' || op === 'TD') { const [tx, ty] = a.slice(-2).map(Number); tlm = mul([1, 0, 0, 1, tx, ty], tlm); tm = tlm.slice(); }
+        else if (op === 'Tf') { font = String(a[a.length - 2] || '').slice(1); fsize = +a[a.length - 1] || 10; }
+        else if (op === 'Tj' || op === "'" || op === '"') { const h = a[a.length - 1]; if (h && h[0] === '<') await emit([h.slice(1, -1)]); }
+        else if (op === 'TJ') { const ar = a[a.length - 1] || []; await emit(ar.filter(x => x[0] === '<').map(x => x.slice(1, -1))); }
+        continue;
+      }
+      stack.push(t);
+    }
+    // group by y (Skia flips y: larger y = lower), page coordinates
+    let maxY = -1e9;
+    chunks.forEach(c => { if (c.y > maxY) maxY = c.y; });
+    chunks.sort((a, b) => a.y - b.y || a.x - b.x);
+    for (const c of chunks) {
+      const L = lines.length && Math.abs(lines[lines.length - 1].y - c.y) < c.sz * 0.6 ? lines[lines.length - 1] : null;
+      if (L) L.parts.push(c); else lines.push({ y: c.y, parts: [c] });
+    }
+    pageOffset = maxY + 2000;
+  }
+  const wid = (str) => { let w = 0; for (const ch of str) w += /[mwMW]/.test(ch) ? 0.86 : /[A-Z0-9]/.test(ch) ? 0.66 : /[iljI.,;:!|'ft]/.test(ch) ? 0.3 : ch === ' ' ? 0.26 : /[r]/.test(ch) ? 0.36 : 0.53; return w; };
+  // merge glyphs into words and columns: returns array of lines, each an array of column strings
+  return lines.map(l => {
+    l.parts.sort((a, b) => a.x - b.x);
+    const cols = []; let cur = '', end = -1e9;
+    for (const c of l.parts) {
+      const gap = c.x - end;
+      if (cur && gap > c.sz * 2.2) { cols.push(cur); cur = ''; }
+      else if (cur && gap > c.sz * 0.16) cur += ' ';
+      cur += c.s;
+      end = c.x + wid(c.s) * c.sz;
+    }
+    if (cur) cols.push(cur);
+    return cols.map(x => x.replace(/\s+/g, ' ').trim());
+  });
+}
+
+  // ---------- New letter, part 2 (SharePoint) ----------
+  // Runs on SharePoint only when the LightningStep button opened it
+  // (?chotletter=1). Copies the letterhead template into CrossHope Letters with
+  // a new name, then opens the copy in Word for the web.
+  // The template itself is never opened or changed.
+  function sharepointLetter() {
+  if (!/[?&]chotletter=1/.test(location.search)) return;
+  var SITE = '/sites/RestauraBH';
+  var FOLDER = SITE + '/Shared Documents/Arkansas Clinic/CrossHope Letters';
+  var TEMPLATE = FOLDER + '/_Template (do not edit)/CrossHope Letterhead.docx';
+  var H = { Accept: 'application/json;odata=nometadata', 'Content-Type': 'application/json;odata=nometadata' };
+  function say(html, bad) {
+    var d = document.getElementById('chot-letter-msg');
+    if (!d) { d = document.createElement('div'); d.id = 'chot-letter-msg'; document.documentElement.appendChild(d); }
+    d.style.cssText = 'position:fixed;top:20px;left:50%;transform:translateX(-50%);z-index:2147483647;background:#fff;border:3px solid ' + (bad ? '#b91c1c' : '#1a73e8') + ';border-radius:10px;padding:16px 20px;font:16px system-ui,"Segoe UI",sans-serif;max-width:560px;box-shadow:0 6px 24px rgba(0,0,0,.25)';
+    d.innerHTML = html;
+  }
+  function stamp() {
+    var n = new Date(), h = n.getHours(), ap = h < 12 ? 'AM' : 'PM'; h = h % 12 || 12;
+    var p = function (x) { return (x < 10 ? '0' : '') + x; };
+    return n.getFullYear() + '-' + p(n.getMonth() + 1) + '-' + p(n.getDate()) + ' ' + h + '-' + p(n.getMinutes()) + '-' + p(n.getSeconds()) + ' ' + ap;
+  }
+  async function go() {
+    practiceBanner();
+    if (practiceOn()) {
+      // Practice: write down the copy that would be made, and make nothing.
+      guard('New letter: copy the letterhead into CrossHope Letters', 'POST ' + SITE + '/_api/SP.MoveCopyUtil.CopyFileByPath(overwrite=false)', ['srcPath', 'destPath'], function () {});
+      say('<b>Practice mode: no letter was made.</b><br>In a real run, a new letter opens in Word here. You can close this tab.');
+      return;
+    }
+    say('<b>Making a new CrossHope letter...</b>');
+    try {
+      var ci = await chotFetch(SITE + '/_api/contextinfo', { method: 'POST', headers: H, credentials: 'include' }, 'New letter: ask SharePoint for a form key');
+      if (!ci.ok) throw new Error('no-access');
+      var dg = (await ci.json()).FormDigestValue;
+      var name = 'Letter ' + stamp() + '.docx';
+      var dst = FOLDER + '/' + name;
+      var r = await chotFetch(SITE + '/_api/SP.MoveCopyUtil.CopyFileByPath(overwrite=false)', { method: 'POST', credentials: 'include', headers: Object.assign({ 'X-RequestDigest': dg }, H),
+        body: JSON.stringify({ srcPath: { DecodedUrl: location.origin + TEMPLATE }, destPath: { DecodedUrl: location.origin + dst } }) }, 'New letter: copy the letterhead into CrossHope Letters');
+      if (r.status === 401 || r.status === 403) throw new Error('no-access');
+      if (!r.ok) throw new Error('copy ' + r.status);
+      var f = await chotFetch(SITE + "/_api/web/GetFileByServerRelativePath(decodedurl='" + encodeURIComponent(dst).replace(/'/g, "''") + "')?$select=UniqueId", { headers: H, credentials: 'include' });
+      if (!f.ok) throw new Error('find ' + f.status);
+      var id = (await f.json()).UniqueId;
+      say('<b>Opening your letter in Word...</b><br>It saves itself in CrossHope Letters as "' + name + '". Rename it when you\'re done (use initials, not the full name).');
+      location.replace(SITE + '/_layouts/15/Doc.aspx?sourcedoc={' + id + '}&action=edit');
+    } catch (e) {
+      if (e.message === 'no-access') say('<b>You don\'t have access to the CrossHope Letters folder yet.</b><br>Ask Mendy to share it with you, then click New letter again.', true);
+      else say('<b>The letter didn\'t open.</b> (' + e.message + ')<br>Try New letter again. If it keeps happening, tell Mendy.', true);
+    }
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', go); else go();
+  }
+
+  // ---------- LightningStep ----------
+  function lightningStep() {
+  // Only on signed-in pages.
+  if (/^\/(login|password|session|logout)/i.test(location.pathname)) return;
+  if (!document.querySelector('meta[name="csrf-token"]')) return;
+  if (document.getElementById('chot-bar')) return;
+
+  // Never print the buttons or the boxes.
+  var st = document.createElement('style');
+  st.textContent = '@media print{#chot-bar,#chot-np,#chot-dc,#chot-roi,#chot-check,#chot-help,#chot-practice-banner{display:none!important}}';
+  document.head.appendChild(st);
+
+  // The button bar sits at the bottom LEFT (LS Forms uses the bottom right).
+  // LightningStep has buttons of its own down there on some pages: HOME and RETURN at the bottom left of the
+  // Staff Profile page, and the calendar drawer's SAVE and SAVE REVISION at the bottom right (seen live
+  // 5 Dec 2026). A fixed bar can cover them, so the bar has a Hide button: it folds the bar down to a slim
+  // arrow tab on the left edge, and the arrow brings the buttons back. The choice is kept for this browser
+  // in localStorage['chot-bar-hidden'].
+  var bar = document.createElement('div');
+  bar.id = 'chot-bar';
+  bar.style.cssText = 'position:fixed;left:18px;bottom:18px;z-index:2147483646;display:flex;flex-wrap:wrap;gap:8px;border-radius:24px;max-width:calc(100vw - 36px)';
+  var mk = function (id, label, color, fn) { var b = document.createElement('button'); b.id = id; b.type = 'button'; b.textContent = label; b.style.cssText = 'background:' + color + ';color:#fff;border:0;border-radius:24px;padding:11px 18px;font:600 15px system-ui,"Segoe UI",sans-serif;cursor:pointer;box-shadow:0 4px 14px rgba(0,0,0,.25)'; b.onclick = fn; return b; };
+  var barHidden = false;
+  try { barHidden = localStorage.getItem('chot-bar-hidden') === '1'; } catch (e) {}
+  var tog = mk('chot-bar-toggle', '', '#64748b', function () {
+    barHidden = !barHidden;
+    try { if (barHidden) localStorage.setItem('chot-bar-hidden', '1'); else localStorage.removeItem('chot-bar-hidden'); } catch (e) {}
+    drawBar();
+  });
+  function drawBar() {
+    [].forEach.call(bar.children, function (b) { if (b !== tog) b.style.display = barHidden ? 'none' : ''; });
+    tog.textContent = barHidden ? '\u203A' : 'Hide';
+    tog.title = barHidden ? 'Show the Office Tools buttons' : 'Hide these buttons when they cover something. A small arrow stays here to bring them back.';
+    tog.setAttribute('aria-label', barHidden ? 'Show the Office Tools buttons' : 'Hide the Office Tools buttons');
+    tog.style.padding = barHidden ? '10px 6px' : '11px 14px';
+    tog.style.borderRadius = barHidden ? '0 10px 10px 0' : '24px';
+    tog.style.opacity = barHidden ? '0.8' : '1';
+    bar.style.left = barHidden ? '0' : '18px';
+  }
+  bar.appendChild(tog);
+  bar.appendChild(mk('chot-np-btn', 'New patient', '#0f766e', function () { NP.openWizard(); }));
+  if (/\/(client\/index|inquiry\/show)\/\d+/.test(location.pathname)) {
+    bar.appendChild(mk('chot-check-btn', 'Chart check', '#7c3aed', function () { CK.open(); }));
+    bar.appendChild(mk('chot-dc-btn', 'Discharge', '#b91c1c', function () { DCH.openDischarge(); }));
+  }
+  bar.appendChild(mk('chot-roi-btn', 'ROI', '#4338ca', function () { openRoi(); }));
+  bar.appendChild(mk('chot-letter-btn', 'New letter', '#1e3a8a', function () {
+    // Opens a fresh copy of the CrossHope letterhead in Word for the web.
+    window.open('https://restaurabh.sharepoint.com/sites/RestauraBH/Shared%20Documents/Forms/AllItems.aspx?chotletter=1' + (practiceOn() ? '&chotpractice=1' : '') + '&id=' + encodeURIComponent('/sites/RestauraBH/Shared Documents/Arkansas Clinic/CrossHope Letters'), '_blank');
+  }));
+  bar.appendChild(mk('chot-help-btn', 'Help', '#475569', function () { openHelp(); }));
+  drawBar();
+  document.body.appendChild(bar);
+
+  practiceBanner();
+  window.addEventListener('storage', function (e) { if (e.key === PRACTICE_KEY) practiceBanner(); });
+
+  // Help: what each button does, with a slot for its training clip.
+  function openHelp() {
+    var old = document.getElementById('chot-help');
+    if (old) { old.remove(); return; }
+    var box = document.createElement('div');
+    box.id = 'chot-help';
+    box.style.cssText = 'position:fixed;left:18px;bottom:74px;z-index:2147483647;background:#fff;border:3px solid #475569;border-radius:12px;padding:16px;width:min(560px,94vw);max-height:78vh;overflow:auto;font:15px system-ui,"Segoe UI",sans-serif;color:#111;box-shadow:0 8px 30px rgba(0,0,0,.3)';
+    var items = [
+      ['New patient', 'newPatient', 'Paste the VOB from Teams and drop the prescreen PDF. Check one screen, then save. It makes the inquiry, the insurance, the admission and the allergies.'],
+      ['Chart check', 'chartCheck', 'Shows what a chart still needs. It only reads the chart. It changes nothing.'],
+      ['Discharge', 'discharge', 'Discharges a patient who has left. You pick why and when.'],
+      ['ROI', 'roi', 'Starts a Release of Information for a patient. You fill in who it goes to and get it signed.'],
+      ['New letter', 'newLetter', 'Opens a new letter on CrossHope letterhead in Word.'],
+      ['Practice mode', 'practice', 'Lets you try the buttons. They save nothing while it is on.']
+    ];
+    var head = document.createElement('div');
+    head.style.cssText = 'display:flex;justify-content:space-between;align-items:center';
+    head.innerHTML = '<b style="font-size:18px">Help</b><button id="chot-help-x" type="button" style="font-size:22px;border:0;background:none;cursor:pointer" title="Close">&times;</button>';
+    box.appendChild(head);
+    items.forEach(function (it) {
+      var row = document.createElement('div');
+      row.style.cssText = 'padding:8px 0;border-top:1px solid #e5e7eb';
+      var b = document.createElement('b'); b.textContent = it[0]; row.appendChild(b);
+      var p = document.createElement('div'); p.style.cssText = 'color:#333;margin:2px 0'; p.textContent = it[2]; row.appendChild(p);
+      var clip = CLIPS[it[1]];
+      if (clip) { var a = document.createElement('a'); a.href = clip; a.target = '_blank'; a.rel = 'noopener'; a.textContent = 'Watch the training clip'; row.appendChild(a); }
+      else { var s = document.createElement('span'); s.style.cssText = 'color:#777;font-size:13px'; s.textContent = 'Training clip: coming soon'; row.appendChild(s); }
+      box.appendChild(row);
+    });
+    var on = practiceOn();
+    var pm = document.createElement('div');
+    pm.style.cssText = 'margin-top:10px;padding:10px;border-radius:8px;background:' + (on ? '#fffbeb;border:1px solid #d97706' : '#f1f5f9;border:1px solid #cbd5e1');
+    var pt = document.createElement('div'); pt.textContent = on ? 'Practice mode is ON. The Office Tools buttons save nothing.' : 'Practice mode is off. The buttons save to LightningStep.'; pm.appendChild(pt);
+    var pb = document.createElement('button'); pb.type = 'button'; pb.id = 'chot-help-practice';
+    pb.textContent = on ? 'Turn practice mode off' : 'Turn practice mode on';
+    pb.style.cssText = 'margin-top:6px;padding:7px 12px;border-radius:8px;border:0;background:#475569;color:#fff;font-weight:600;cursor:pointer';
+    pb.onclick = function () {
+      if (NP.busy() || DCH.busy()) { alert('Still working. Please wait until it finishes.'); return; }
+      if (!confirm(on ? 'Turn practice mode OFF? After this the buttons save to LightningStep for real.' : 'Turn practice mode ON? The Office Tools buttons will save nothing until you turn it off.')) return;
+      try { if (on) localStorage.removeItem(PRACTICE_KEY); else localStorage.setItem(PRACTICE_KEY, '1'); } catch (e) { alert('Practice mode could not be changed on this computer. Tell Mendy.'); return; }
+      location.reload();
+    };
+    pm.appendChild(pb);
+    box.appendChild(pm);
+    var hideTip = document.createElement('div'); hideTip.style.cssText = 'margin-top:8px;color:#333;font-size:13px'; hideTip.textContent = 'Buttons in the way? Click Hide at the left end of the bar. The small arrow at the bottom left brings them back.'; box.appendChild(hideTip);
+    var ver = document.createElement('div'); ver.style.cssText = 'margin-top:8px;color:#777;font-size:12px'; ver.textContent = 'CrossHope Office Tools ' + VERSION + '. Stuck? Ask Mendy.'; box.appendChild(ver);
+    document.body.appendChild(box);
+    document.getElementById('chot-help-x').onclick = function () { box.remove(); };
+  }
+
+  // ROI picker: type a patient's name, pick them, click Create ROI. That makes
+  // LightningStep's own unsigned Release of Information for the patient (the
+  // same form the built-in "Release of Information" link makes) and opens it
+  // for staff to fill in and sign. Nothing is filled in or signed by this script.
+  function openRoi() {
+    var old = document.getElementById('chot-roi');
+    if (old) { old.remove(); return; }
+    var box = document.createElement('div');
+    box.id = 'chot-roi';
+    box.style.cssText = 'position:fixed;top:60px;left:50%;transform:translateX(-50%);z-index:2147483647;background:#fff;border:3px solid #4338ca;border-radius:12px;padding:16px;width:min(560px,94vw);max-height:80vh;overflow:auto;font:16px system-ui,"Segoe UI",sans-serif;color:#111;box-shadow:0 8px 30px rgba(0,0,0,.3)';
+    box.innerHTML = '<div style="display:flex;justify-content:space-between;align-items:center"><b style="font-size:18px">Create a Release of Information</b><button id="chot-roi-x" type="button" style="font-size:22px;border:0;background:none;cursor:pointer" title="Close">&times;</button></div>' +
+      '<div style="margin:8px 0 6px;color:#333;font-size:14px">Type the patient\'s name, pick them, then click Create ROI. The form opens so you can fill in who it goes to and sign it.</div>' +
+      '<div style="display:flex;gap:8px"><input id="chot-roi-q" placeholder="Patient name" autocomplete="off" style="flex:1;box-sizing:border-box;font-size:17px;padding:10px;border:2px solid #999;border-radius:8px">' +
+      '<button id="chot-roi-go" type="button" disabled style="padding:10px 16px;border-radius:8px;border:0;background:#4338ca;color:#fff;font-weight:700;font-size:15px;cursor:pointer">Create ROI</button></div>' +
+      '<div id="chot-roi-m" style="margin:8px 0;color:#555;font-size:14px">Loading the census...</div><div id="chot-roi-r"></div><div id="chot-roi-err" style="color:#b91c1c;font-size:14px;margin-top:6px"></div>';
+    document.body.appendChild(box);
+    var $ = function (id) { return document.getElementById(id); };
+    var strip = function (s) { return String(s == null ? '' : s).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim(); };
+    var rows = [], pick = null, busy = false;
+    var tok = document.querySelector('meta[name="csrf-token"]').content;
+    $('chot-roi-x').onclick = function () { if (busy) return; box.remove(); };
+
+    chotFetch('/home/census', {
+      method: 'POST', credentials: 'same-origin',
+      headers: { 'X-CSRF-TOKEN': tok, 'X-Requested-With': 'XMLHttpRequest', 'Content-Type': 'application/x-www-form-urlencoded', 'Accept': 'application/json' },
+      body: '_token=' + encodeURIComponent(tok) + '&draw=1&start=0&length=2000&programfilter%5B%5D=0&locationfilter%5B%5D=21'
+    }).then(function (r) { return r.json(); }).then(function (j) {
+      var seen = {};
+      rows = (j.data || []).map(function (r) {
+        var a = String(r.name || '').match(/<a\b[^>]*>([\s\S]*?)<\/a>/i);
+        return { c: String(r.client_id || ''), i: String(r.inquiry_id || ''), n: strip(a ? a[1] : r.lnamefname), m: strip(r.mrn), p: strip(r.pgmname) };
+      }).filter(function (r) { if (!r.c || !r.i || seen[r.c]) return false; seen[r.c] = 1; return true; });
+      // On a patient's chart, start with that patient picked.
+      var here = (location.pathname.match(/\/client\/index\/(\d+)/) || [])[1];
+      var hereInq = (location.pathname.match(/\/inquiry\/show\/(\d+)/) || [])[1];
+      var cur = rows.filter(function (r) { return (here && r.c === here) || (hereInq && r.i === hereInq); })[0];
+      if (cur) { $('chot-roi-q').value = cur.n; draw(); }
+      else $('chot-roi-m').textContent = 'Type a name, then pick the patient from the list.';
+      $('chot-roi-q').focus();
+    }).catch(function () { $('chot-roi-m').textContent = 'Could not load the census. Make sure you are signed in to LightningStep.'; });
+
+    function words() { return $('chot-roi-q').value.toLowerCase().replace(/,/g, ' ').trim().split(/\s+/).filter(Boolean); }
+    function matches() {
+      var w = words();
+      if (!w.length || w.join('').length < 2) return { exact: [], close: [] };
+      var exact = rows.filter(function (r) { var s = (r.n + ' ' + r.m).toLowerCase(); return w.every(function (x) { return s.indexOf(x) > -1; }); }).slice(0, 15);
+      var close = [];
+      if (!exact.length) {
+        // Spellings drift (Jon / John): suggest names sharing any word of 3+ letters, or its first 4 letters.
+        close = rows.filter(function (r) {
+          var s = r.n.toLowerCase();
+          return w.some(function (x) { return x.length >= 3 && (s.indexOf(x) > -1 || (x.length >= 4 && s.indexOf(x.slice(0, 4)) > -1)); });
+        }).slice(0, 10);
+      }
+      return { exact: exact, close: close };
+    }
+    function setPick(r, el) {
+      pick = r;
+      $('chot-roi-go').disabled = !r || busy;
+      [].forEach.call($('chot-roi-r').children, function (d) { d.style.borderColor = '#ccc'; d.style.background = ''; });
+      if (el) { el.style.borderColor = '#4338ca'; el.style.background = '#eef2ff'; }
+      $('chot-roi-m').textContent = r ? 'Selected: ' + r.n + (r.p ? ' (' + r.p + ')' : '') + '. Click Create ROI.' : '';
+    }
+    function draw() {
+      var out = $('chot-roi-r'); out.innerHTML = ''; $('chot-roi-err').textContent = '';
+      var mm = matches(), list = mm.exact.length ? mm.exact : mm.close;
+      pick = null; $('chot-roi-go').disabled = true;
+      list.forEach(function (r) {
+        var d = document.createElement('div');
+        d.style.cssText = 'padding:10px;border:2px solid #ccc;border-radius:8px;margin:5px 0;cursor:pointer';
+        d.innerHTML = '<b></b> <span style="color:#555"></span>';
+        d.querySelector('b').textContent = r.n;
+        d.querySelector('span').textContent = 'MRN ' + r.m + ' · ' + r.p;
+        d.onclick = function () { setPick(r, d); };
+        out.appendChild(d);
+      });
+      if (!words().length) $('chot-roi-m').textContent = 'Type a name, then pick the patient from the list.';
+      else if (mm.exact.length === 1) setPick(mm.exact[0], out.firstChild);
+      else if (mm.exact.length > 1) $('chot-roi-m').textContent = mm.exact.length + ' matches. Click the right patient.';
+      else if (mm.close.length) $('chot-roi-m').textContent = 'No exact match. Did you mean one of these? Click the right patient.';
+      else $('chot-roi-m').textContent = 'No patient on the census matches that name.';
+    }
+    $('chot-roi-q').oninput = draw;
+    $('chot-roi-q').onkeydown = function (e) {
+      if (e.key === 'Enter' && pick) createRoi(pick);
+      if (e.key === 'Escape' && !busy) box.remove();
+    };
+    $('chot-roi-go').onclick = function () { if (pick) createRoi(pick); };
+
+    function fail(msg) { busy = false; $('chot-roi-m').textContent = ''; $('chot-roi-err').textContent = msg; $('chot-roi-go').disabled = !pick; }
+
+    function roiLink(c) {
+      return new Promise(function (res) {
+        var f = document.createElement('iframe');
+        // On screen but invisible: LightningStep's Livewire menu only builds when the frame is in view.
+        f.style.cssText = 'position:fixed;left:0;top:0;width:1200px;height:900px;border:0;opacity:0;pointer-events:none;z-index:-1';
+        var done = false, t0 = Date.now();
+        var finish = function (v) { if (done) return; done = true; try { f.remove(); } catch (e) {} res(v); };
+        f.onload = function () {
+          (function poll() {
+            if (done) return;
+            try {
+              var d = f.contentDocument;
+              var a = [].filter.call(d.querySelectorAll('#consentselect a[href*="/consent/create/"], a[href*="/consent/create/"]'), function (x) { return strip(x.textContent) === 'Release of Information'; })[0];
+              if (a) return finish(a.getAttribute('href').replace(location.origin, ''));
+              // The menu is there but has no ROI link: stop.
+              var menu = d.getElementById('consentselect');
+              if (menu && menu.querySelector('li a') && Date.now() - t0 > 3000) return finish(null);
+              // LightningStep shows this (visible) when the patient has no active episode.
+              var noEp = [].some.call(d.querySelectorAll('span,b,div,p'), function (x) { return x.offsetParent !== null && /Creation of New Consents is not Allowed without an Active Episode/i.test(x.textContent) && x.children.length < 3; });
+              if (noEp && d.readyState === 'complete' && Date.now() - t0 > 1500) return finish('NOEPISODE');
+            } catch (e) {}
+            if (Date.now() - t0 > 20000) return finish(null);
+            setTimeout(poll, 300);
+          })();
+        };
+        f.src = '/client/index/' + encodeURIComponent(c) + '?section=consents';
+        document.body.appendChild(f);
+      });
+    }
+
+    async function createRoi(r) {
+      if (busy) return;
+      busy = true; $('chot-roi-go').disabled = true; $('chot-roi-err').textContent = '';
+      $('chot-roi-m').textContent = 'Finding the Release of Information link on ' + r.n + '\'s chart...';
+      try {
+        // Use the patient's own "Release of Information" link from Consents > Consent to Add,
+        // so LightningStep's own rules apply (no link without an active episode).
+        // That menu is a Livewire part built after the page loads, so load the page in a
+        // hidden frame and wait for it.
+        var a = await roiLink(r.c);
+        if (a === 'NOEPISODE') return fail(r.n + ' has no active episode, so LightningStep won\'t allow a new consent. Ask Mendy to check the admission.');
+        if (!a) return fail('There\'s no Release of Information option on ' + r.n + '\'s chart. Usually that means the patient has no active episode. Open the chart, go to Consents, and check Consent to Add, or ask Mendy.');
+        var href = a;
+        var mi = href.match(/\/consent\/create\/(\d+)\//);
+        if (!mi || mi[1] !== r.i || href.indexOf('clientId=' + r.c) < 0) return fail('The chart\'s link points to a different record. Nothing was created. Tell Mendy.');
+        $('chot-roi-m').textContent = 'Creating the Release of Information for ' + r.n + '...';
+        // Opening this link makes LightningStep's unsigned ROI draft and goes to its edit page.
+        var res = await chotFetch(href, { credentials: 'same-origin' }, 'ROI: make the unsigned Release of Information');
+        if (res.practice) return fail('Practice mode: no Release of Information was made. In a real run, the form opens here for you to fill in.');
+        var html = await res.text();
+        var m = String(res.url).match(/\/consent\/consentroi2edit\/(\d+)/);
+        if (!m) return fail('LightningStep didn\'t open its ROI form. Nothing was signed. Open the chart, go to Consents, and use Consent to Add.');
+        var fd = new DOMParser().parseFromString(html, 'text/html');
+        var inqField = fd.querySelector('[name="inquiry_id"]');
+        if (!inqField || String(inqField.value) !== r.i) return fail('The new form doesn\'t show ' + r.n + '\'s record. Don\'t use it. Tell Mendy (draft ' + m[1] + ').');
+        $('chot-roi-m').textContent = 'Opening the form...';
+        location.href = '/consent/consentroi2edit/' + m[1] + '?clientId=' + encodeURIComponent(r.c);
+      } catch (e) {
+        fail('The ROI could not be created. Check that you\'re still signed in, then try again.');
+      }
+    }
+  }
+
+// ---------- New patient wizard ----------
+var NP = (function () {
+  var $id = function (id) { return document.getElementById(id); };
+  var sleep = function (ms) { return new Promise(function (r) { setTimeout(r, ms); }); };
+  var esc = function (s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); };
+  var STAFF = { mikaila: '133', james: '167', jimmy: '167', connie: '218', mendy: '92' };
+  var CT = function () {
+    var p = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Chicago', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }).formatToParts(new Date());
+    var g = function (t) { return (p.find(function (x) { return x.type === t; }) || {}).value; };
+    return { date: g('year') + '-' + g('month') + '-' + g('day'), time: (g('hour') === '24' ? '00' : g('hour')) + ':' + g('minute') };
+  };
+  var PROGRAMS = { IOP: '2', PHP: '7' };
+
+  // ----- UI -----
+  var state = null;
+  function box(html) {
+    var b = $id('chot-np');
+    if (!b) {
+      b = document.createElement('div'); b.id = 'chot-np';
+      b.style.cssText = 'position:fixed;top:40px;left:50%;transform:translateX(-50%);z-index:2147483647;background:#fff;border:3px solid #0f766e;border-radius:12px;padding:16px;width:min(720px,96vw);max-height:88vh;overflow:auto;font:15px system-ui,"Segoe UI",sans-serif;color:#111;box-shadow:0 8px 30px rgba(0,0,0,.3)';
+      document.body.appendChild(b);
+    }
+    b.innerHTML = '<div style="display:flex;justify-content:space-between;align-items:center"><b style="font-size:18px">New patient</b><button type="button" id="chot-np-x" style="font-size:22px;border:0;background:none;cursor:pointer" title="Close">&times;</button></div>' + html;
+    $id('chot-np-x').onclick = function () { if (state && state.running) { alert('Still working. Please wait until it finishes.'); return; } b.remove(); };
+    return b;
+  }
+  var btnCss = 'padding:9px 16px;border-radius:8px;border:0;background:#0f766e;color:#fff;font-weight:600;cursor:pointer;font-size:15px';
+
+  function openWizard() {
+    state = { vob: null, pre: null, running: false };
+    box('<p style="margin:8px 0">1. In Teams, open the VOB reply in <b>Crosshope VOB-Insurance-Billing</b>, select the whole message, copy it, and paste it here.</p>' +
+      '<textarea id="chot-np-v" rows="5" style="width:100%;box-sizing:border-box;border:2px solid #99f6e4;border-radius:8px;padding:8px" placeholder="Paste the VOB here (Ctrl+V)"></textarea>' +
+      '<p style="margin:12px 0 6px">2. Drop the prescreen PDF here (from the Outlook email or OneDrive).</p>' +
+      '<div id="chot-np-d" style="border:2px dashed #0f766e;border-radius:8px;padding:18px;text-align:center;color:#0f766e;cursor:pointer">Drop the prescreen PDF here, or click to pick it</div>' +
+      '<input type="file" id="chot-np-f" accept="application/pdf" style="display:none">' +
+      '<div id="chot-np-m" style="margin:10px 0;color:#555;font-size:14px">The VOB is used for name, date of birth, address and insurance. The prescreen is used for everything else.</div>' +
+      '<button type="button" id="chot-np-go" style="' + btnCss + '">Check and review</button>');
+    var drop = $id('chot-np-d'), file = $id('chot-np-f');
+    drop.onclick = function () { file.click(); };
+    drop.ondragover = function (e) { e.preventDefault(); drop.style.background = '#f0fdfa'; };
+    drop.ondragleave = function () { drop.style.background = ''; };
+    drop.ondrop = function (e) { e.preventDefault(); drop.style.background = ''; if (e.dataTransfer.files[0]) readPdf(e.dataTransfer.files[0]); };
+    file.onchange = function () { if (file.files[0]) readPdf(file.files[0]); };
+    $id('chot-np-go').onclick = review;
+  }
+  async function readPdf(f) {
+    var drop = $id('chot-np-d');
+    drop.textContent = 'Reading ' + f.name + '...';
+    try {
+      var buf = new Uint8Array(await f.arrayBuffer());
+      var inflate = async function (u) { var ds = new DecompressionStream('deflate'); var out = new Response(new Blob([u]).stream().pipeThrough(ds)); return new Uint8Array(await out.arrayBuffer()); };
+      var lines = await pdfText(buf, inflate);
+      state.pre = parsePrescreen(lines);
+      if (!state.pre.name && !state.pre.screenedBy) throw new Error('not a prescreen');
+      drop.textContent = 'Prescreen read: ' + (state.pre.name || '(no name)') + ', screened by ' + (state.pre.screenedBy || '?') + '.';
+      drop.style.borderStyle = 'solid';
+    } catch (e) {
+      state.pre = null;
+      drop.innerHTML = 'Couldn\'t read that file as a prescreen. Open the PDF in Chrome, press Ctrl+A then Ctrl+C, and paste it here instead:<textarea id="chot-np-t" rows="3" style="width:100%;margin-top:8px"></textarea>';
+      $id('chot-np-t').oninput = function () { state.pre = parsePrescreen(textToLines($id('chot-np-t').value)); };
+    }
+  }
+
+  async function review() {
+    var v = parseVob($id('chot-np-v').value);
+    var m = $id('chot-np-m');
+    if (!v.name || !v.dob) { m.innerHTML = '<span style="color:#b91c1c">The VOB paste needs at least NAME and DOB lines. Copy the whole VOB reply from Teams.</span>'; return; }
+    var pre = state.pre || {};
+    var nm = v.name.split(/\s+/);
+    var first = tc(nm[0]), last = tc(nm[nm.length - 1]);
+    var demo = /^demo$/i.test(first);
+    var c = pickContract(v, demo);
+    // Program by insurance: Medicaid Arkansas goes to IOP, every other payer to PHP.
+    // A VOB or prescreen that asks for anything other than IOP or PHP stops here.
+    var pr = programRule(c, v, pre);
+    var stop = [c.stop, pr.stop].filter(Boolean).join(' ');
+    var warn = [];
+    if (!state.pre) warn.push('No prescreen was read. Gender, allergies and referral source must be filled in below.');
+    if (pre.name && pre.name.toLowerCase().replace(/[^a-z]/g, '').indexOf(last.toLowerCase().replace(/[^a-z]/g, '')) < 0) warn.push('The prescreen name (' + pre.name + ') doesn\'t match the VOB. The VOB spelling is used.');
+    if (pre.dob && isoDate(pre.dob) && isoDate(pre.dob) !== isoDate(v.dob)) warn.push('The prescreen date of birth doesn\'t match the VOB. The VOB date is used.');
+    if (/yes/i.test(v.authReq)) warn.push('The VOB says authorization is required. Get it before services.');
+    c.flags.forEach(function (f) { warn.push(f); });
+    if (pr.note) warn.push(pr.note);
+    // duplicate check (census and open inquiries, by name)
+    m.textContent = 'Checking for an existing record...';
+    var dups = [];
+    try {
+      var t = document.querySelector('meta[name="csrf-token"]').content;
+      var post = async function (u, o) { var b = new URLSearchParams(Object.assign({ _token: t }, o)); var r = await chotFetch(u, { method: 'POST', credentials: 'same-origin', headers: { 'X-CSRF-TOKEN': t, 'X-Requested-With': 'XMLHttpRequest', 'Accept': 'application/json' }, body: b }); return r.json(); };
+      var strip = function (s) { return String(s == null ? '' : s).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim(); };
+      var cen = await post('/home/census', { draw: 1, start: 0, length: 2000, 'programfilter[]': 0 });
+      var inq = await post('/home/inquirys', { draw: 1, start: 0, length: 1000 });
+      var L = last.toLowerCase(), F = first.toLowerCase();
+      (cen.data || []).forEach(function (r) { var s = strip(r.lnamefname || r.name).toLowerCase(); if (s.indexOf(L) > -1 && s.indexOf(F.slice(0, 3)) > -1) dups.push('On the census: ' + strip(r.lnamefname || r.name) + ' (MRN ' + strip(r.mrn) + ', ' + strip(r.pgmname) + ')'); });
+      (inq.data || []).forEach(function (r) { var s = strip(r.fnamelname || r.name).toLowerCase(); if (s.indexOf(L) > -1 && s.indexOf(F.slice(0, 3)) > -1) dups.push('Open inquiry: ' + strip(r.fnamelname || r.name) + ' (inquiry ' + r.id + ')'); });
+    } catch (e) { warn.push('Couldn\'t check the census for a duplicate. LightningStep will still check on save.'); }
+    var now = CT();
+    var gender = pre.gender || '';
+    var allergies = /^\s*no\b/i.test(pre.allergiesYN || '') ? 'NKDA' : (pre.allergies || '');
+    state.data = { first: first, last: last, demo: demo, v: v, pre: pre, contract: c };
+    var row = function (label, html) { return '<tr><td style="padding:4px 8px 4px 0;color:#555;white-space:nowrap;vertical-align:top">' + label + '</td><td style="padding:4px 0">' + html + '</td></tr>'; };
+    var inp = function (id, val, w) { return '<input id="' + id + '" value="' + esc(val) + '" style="width:' + (w || '100%') + ';box-sizing:border-box;padding:5px;border:1px solid #bbb;border-radius:6px">'; };
+    var dupHtml = dups.length ? '<div style="background:#fef2f2;border:2px solid #b91c1c;border-radius:8px;padding:10px;margin:8px 0"><b>This person may already be in LightningStep:</b><br>' + dups.map(esc).join('<br>') + '<br><label><input type="checkbox" id="chot-np-dupok"> I checked. This is a different person.</label></div>' : '';
+    var stopHtml = stop ? '<div style="background:#fef2f2;border:2px solid #b91c1c;border-radius:8px;padding:10px;margin:8px 0"><b>Stopped:</b> ' + esc(stop) + '</div>' : '';
+    box(dupHtml + stopHtml +
+      (warn.length ? '<div style="background:#fffbeb;border:1px solid #d97706;border-radius:8px;padding:8px 10px;margin:8px 0;font-size:14px">' + warn.map(function (w) { return '&bull; ' + esc(w); }).join('<br>') + '</div>' : '') +
+      '<p style="margin:6px 0;font-size:14px;color:#555">Check everything. Fix anything here. ' + (practiceOn() ? 'Practice mode is on, so nothing will be saved.' : 'Nothing is saved until you click <b>Save to LightningStep</b>.') + '</p>' +
+      '<table style="width:100%;border-collapse:collapse;font-size:14px">' +
+      row('First name', inp('chot-npf-first', first)) + row('Last name', inp('chot-npf-last', last)) +
+      row('Date of birth', '<input id="chot-npf-dob" type="date" value="' + esc(isoDate(v.dob)) + '" style="padding:5px">') +
+      row('Gender', '<select id="chot-npf-gender" style="padding:5px"><option value="">Pick one</option><option value="F"' + (gender === 'F' ? ' selected' : '') + '>Female</option><option value="M"' + (gender === 'M' ? ' selected' : '') + '>Male</option></select>' + (gender ? ' <span style="color:#555">(from the prescreen housing answer)</span>' : '')) +
+      row('Phone', inp('chot-npf-phone', (v.phone || pre.phone || '').replace(/[^\d]/g, ''), '160px')) +
+      row('Street', inp('chot-npf-street', v.street || '')) +
+      row('City, state, ZIP', inp('chot-npf-city', v.city || '', '45%') + ' ' + inp('chot-npf-state', v.state || 'AR', '60px') + ' ' + inp('chot-npf-zip', v.zip || '', '90px')) +
+      row('Insurance', c.stop ? '<b style="color:#b91c1c">Not set</b>' : '<b>' + esc(c.name) + '</b> (contract ' + c.id + ') <span style="color:#555">from the VOB: ' + esc(v.insurance) + (v.plan ? ', ' + esc(v.plan) : '') + '</span>') +
+      row(c.id === '43' ? 'Medicaid ID' : 'Member ID', inp('chot-npf-member', c.id === '43' ? (v.medicaidId || v.memberId) : (v.memberId || v.medicaidId), '220px')) +
+      row('Group number', inp('chot-npf-group', v.group || '', '220px')) +
+      row('Effective date', '<input id="chot-npf-eff" type="date" value="' + esc(isoDate(v.effective)) + '" style="padding:5px">') +
+      row('Authorization needed', '<select id="chot-npf-auth" style="padding:5px"><option' + (/yes/i.test(v.authReq) ? ' selected' : '') + '>Yes</option><option' + (/yes/i.test(v.authReq) ? '' : ' selected') + '>No</option></select>') +
+      row('Program', '<select id="chot-npf-prog" style="padding:5px"><option value="IOP"' + (pr.program === 'IOP' ? ' selected' : '') + '>IOP</option><option value="PHP"' + (pr.program === 'PHP' ? ' selected' : '') + '>PHP</option></select> <span style="color:#555">' + esc(pr.reason) + (pre.program ? ' The prescreen asked for: ' + esc(pre.program) + '.' : '') + (v.program ? ' The VOB asked for: ' + esc(v.program) + '.' : '') + '</span>' + (demo ? ' <b style="color:#0f766e">(test patient: it stops before the admission)</b>' : '')) +
+      row('Admission', '<input id="chot-npf-adate" type="date" value="' + now.date + '" style="padding:5px"> <input id="chot-npf-atime" type="time" value="' + now.time + '" style="padding:5px"> <span style="color:#555">Can\'t be changed after saving.</span>') +
+      row('Allergies', inp('chot-npf-allergy', allergies) + '<div style="color:#555;font-size:12px">Type NKDA for no known allergies, or list them with commas between. Each one is saved as a medication allergy with reaction "Unknown". Fix the type and reaction on the chart if you know them.</div>') +
+      row('Referral source', inp('chot-npf-ref', pre.referral || '')) +
+      row('Screened by', inp('chot-npf-screen', pre.screenedBy || '')) +
+      row('Emergency contact', inp('chot-npf-ecname', '', '45%') + ' ' + inp('chot-npf-ecrel', '', '25%') + ' ' + inp('chot-npf-ecphone', '', '25%') + '<div style="color:#555;font-size:12px">Name, relationship, phone. Leave blank if you don\'t have one yet.</div>') +
+      '</table>' +
+      '<div id="chot-np-m" style="margin:10px 0;font-size:14px"></div>' +
+      '<button type="button" id="chot-np-back" style="padding:9px 14px;border-radius:8px;border:1px solid #999;background:#fff;cursor:pointer">Back</button> ' +
+      (stop ? '' : '<button type="button" id="chot-np-run" style="' + btnCss + '">' + (practiceOn() ? 'Practice run (saves nothing)' : 'Save to LightningStep') + '</button>'));
+    $id('chot-np-back').onclick = openWizard;
+    if ($id('chot-np-run')) $id('chot-np-run').onclick = function () {
+      if (dups.length && !($id('chot-np-dupok') && $id('chot-np-dupok').checked)) { $id('chot-np-m').innerHTML = '<span style="color:#b91c1c">Tick the box in the red section first, or close this and open the existing record.</span>'; return; }
+      run();
+    };
+  }
+
+  // ----- the run -----
+  function frame(url, step, names) {
+    return new Promise(function (res, rej) {
+      try { guardOpen(url, step, names); } catch (e) { rej(e); return; }
+      var f = document.createElement('iframe');
+      f.style.cssText = 'position:fixed;left:-4000px;top:0;width:1280px;height:1000px;border:0';
+      var t = setTimeout(function () { rej(new Error('LightningStep didn\'t load ' + url)); }, 60000);
+      f.onload = function () { clearTimeout(t); res(f); };
+      f.src = url; document.body.appendChild(f);
+    });
+  }
+  function waitUrl(f, re, ms) {
+    return new Promise(function (res, rej) {
+      var end = Date.now() + (ms || 60000);
+      (function poll() {
+        var u = ''; try { u = f.contentWindow.location.pathname + f.contentWindow.location.search; } catch (e) {}
+        var mm = u.match(re); if (mm) { setTimeout(function () { res(mm); }, 800); return; }
+        if (Date.now() > end) { rej(new Error('Save didn\'t finish (page: ' + u + ')')); return; }
+        setTimeout(poll, 400);
+      })();
+    });
+  }
+  async function idle(w, ms) { var end = Date.now() + (ms || 15000); await sleep(300); while (Date.now() < end && w.jQuery && w.jQuery.active > 0) await sleep(250); await sleep(300); }
+  function setv(w, sel, val, root) {
+    var $ = w.jQuery; var el = root ? $(root).find(sel) : $(sel);
+    if (!el.length) throw new Error('missing field ' + sel);
+    el.val(val).trigger('input').trigger('change').trigger('blur');
+    return el.val();
+  }
+  function popupNo(w) {
+    var d = w.document; var p = d.querySelector('.swal2-popup');
+    if (p && getComputedStyle(p).display !== 'none') { var b = p.querySelector('.swal2-cancel') || p.querySelector('.swal2-deny'); if (b && getComputedStyle(b).display !== 'none') { b.click(); return true; } }
+    return false;
+  }
+
+  async function run() {
+    var D = state.data, g = function (id) { return ($id(id).value || '').trim(); };
+    var f = {
+      first: tc(g('chot-npf-first')), last: tc(g('chot-npf-last')), dob: g('chot-npf-dob'), gender: g('chot-npf-gender'), phone: g('chot-npf-phone').replace(/\D/g, ''),
+      street: g('chot-npf-street'), city: g('chot-npf-city'), state: g('chot-npf-state').toUpperCase(), zip: g('chot-npf-zip'),
+      member: g('chot-npf-member').replace(/[\s-]/g, '').toUpperCase(), group: g('chot-npf-group'), eff: g('chot-npf-eff'), auth: g('chot-npf-auth'), prog: g('chot-npf-prog'),
+      adate: g('chot-npf-adate'), atime: g('chot-npf-atime'), allergy: g('chot-npf-allergy'), ref: g('chot-npf-ref'), screen: g('chot-npf-screen'),
+      ecname: g('chot-npf-ecname'), ecrel: g('chot-npf-ecrel'), ecphone: g('chot-npf-ecphone').replace(/\D/g, '')
+    };
+    var miss = [];
+    ['first', 'last', 'dob', 'gender', 'member', 'eff', 'adate', 'atime'].forEach(function (k) { if (!f[k]) miss.push(k); });
+    var plain = { first: 'first name', last: 'last name', dob: 'date of birth', gender: 'gender', member: 'member ID', eff: 'effective date', adate: 'admission date', atime: 'admission time' };
+    if (miss.length) { $id('chot-np-m').innerHTML = '<span style="color:#b91c1c">Fill in: ' + miss.map(function (k) { return plain[k] || k; }).join(', ') + '</span>'; return; }
+    var demo = /^demo$/i.test(f.first);
+    var sub = PROGRAMS[f.prog];
+    if (!sub) { $id('chot-np-m').innerHTML = '<span style="color:#b91c1c">Pick IOP or PHP. For any other program, ask Mendy.</span>'; return; }
+    var daysBack = (new Date(CT().date) - new Date(f.adate)) / 864e5;
+    if (daysBack < 0 || daysBack > 14) { $id('chot-np-m').innerHTML = '<span style="color:#b91c1c">The admission date must be today or within the last 14 days.</span>'; return; }
+    state.running = true;
+    var steps = ['Inquiry with name, date of birth, gender, phone and address', 'Insurance (' + D.contract.name + ')', 'Admission to ' + f.prog, 'Allergies'];
+    if (f.ecname) steps.push('Emergency contact');
+    steps.push('Check that the chart opens');
+    // The allergy list, worked out here so the last screen can show it (same rule as step 4 uses).
+    var items = /^(nkda|none|no)$/i.test(f.allergy) || !f.allergy ? ['NKDA'] : f.allergy.split(/\s*[,;]\s*/).filter(Boolean);
+    var made = {};
+    box('<p style="margin:6px 0">' + (practiceOn() ? 'Practice run. Nothing is being saved.' : 'Saving. Don\'t close this box or leave the page.') + '</p><ol id="chot-np-s" style="margin:8px 0 8px 18px;padding:0;line-height:1.8">' + steps.map(function (s, i) { return '<li id="chot-np-s' + i + '">' + esc(s) + ' <span></span></li>'; }).join('') + '</ol><div id="chot-np-m" style="margin:10px 0"></div>');
+    var mark = function (i, ok, note) { var li = $id('chot-np-s' + i); if (!li) return; li.style.color = ok === true ? '#166534' : ok === false ? '#b91c1c' : '#111'; li.querySelector('span').textContent = ok === true ? '✓ ' + (note || '') : ok === false ? '✗ ' + (note || '') : '… ' + (note || ''); };
+    var note = 'Entered with ' + TOOL + ' from the Teams VOB' + (D.v.verified ? ' (verified ' + D.v.verified + ')' : '') + ' and the prescreen' + (f.screen ? ' by ' + f.screen : '') + '. Referral: ' + (f.ref || 'not given') + '.' + (D.contract.flags.length ? ' ' + D.contract.flags.join(' ') : '');
+    var i = 0, fr;
+    try {
+      // 1. inquiry
+      mark(i, null, 'working');
+      // LightningStep makes a blank Pre-Inquiry row when /ice/create opens, so practice mode stops here.
+      // INQ_FIELDS is what practice mode writes down: the fields the lines below set (by id).
+      // TODO(live): the form check below proves only six names (fname, lname, dob, legal_sex, location_id,
+      // potentialpgm_id). For the other fields, check on /ice/create that each id has a name attribute and that
+      // LightningStep stores it (caller name, relationship, staff referral, gender_id, cphone, compref, address,
+      // city, usstate, zip, projdtadmission, additionalnote).
+      var INQ_FIELDS = ['#callerfname', '#callerlname', '#reltoclient', '#reltoclientother', '#staffreferral_id', '#fname', '#lname', '#dob', '#gender_id', '#legal_sex', '#cphone', '#compref', '#address', '#city', '#usstate', '#zip', '#location_id', '#potentialpgm_id', '#projdtadmission', '#additionalnote'];
+      fr = await frame('/ice/create', 'New patient 1: open the New Inquiry page and save the inquiry', INQ_FIELDS);
+      var w = fr.contentWindow; await idle(w);
+      var sc = (f.screen || 'CrossHope Staff').split(/\s+/);
+      setv(w, '#callerfname', tc(sc[0])); setv(w, '#callerlname', tc(sc.slice(1).join(' ') || 'Staff'));
+      setv(w, '#reltoclient', 'Other'); await sleep(300); setv(w, '#reltoclientother', 'CrossHope staff (prescreen)');
+      setv(w, '#staffreferral_id', STAFF[(sc[0] || '').toLowerCase()] || '0');
+      setv(w, '#fname', f.first); setv(w, '#lname', f.last); setv(w, '#dob', f.dob);
+      setv(w, '#gender_id', f.gender === 'F' ? '93' : '92'); setv(w, '#legal_sex', f.gender);
+      if (f.phone) { w.jQuery('#cphone').val(f.phone).trigger('input').trigger('change').trigger('blur'); setv(w, '#compref', 'Cell Phone'); }
+      if (f.street) { setv(w, '#address', f.street); setv(w, '#city', f.city); setv(w, '#usstate', f.state || 'AR'); setv(w, '#zip', f.zip); }
+      setv(w, '#location_id', '21'); await sleep(1200);
+      for (var k = 0; k < 30 && !w.document.querySelector('#potentialpgm_id option[value="' + sub + '"]'); k++) await sleep(300);
+      setv(w, '#potentialpgm_id', sub); setv(w, '#projdtadmission', f.adate); setv(w, '#additionalnote', note);
+      await sleep(2000); await idle(w);
+      var fd = new FormData(w.document.querySelector('#frmice'));
+      var want = { fname: f.first, lname: f.last, dob: f.dob, legal_sex: f.gender, location_id: '21', potentialpgm_id: sub };
+      var bad = Object.keys(want).filter(function (k2) { return (fd.get(k2) || '').trim() !== want[k2]; });
+      if (fd.get('fundingsrc')) bad.push('funding source set');
+      if (bad.length) throw new Error('Inquiry form check failed: ' + bad.join(', '));
+      var dupRows = [].filter.call(w.document.querySelectorAll('#tbldups tbody tr'), function (tr) { return tr.cells.length > 1 && !/no data|no matching/i.test(tr.textContent); }).length;
+      if (dupRows && !($id('chot-np-dupok') || {}).checked) throw new Error('LightningStep found a possible duplicate. Nothing was saved.');
+      if (w.document.getElementById('btnsave').disabled) throw new Error('LightningStep blocked the save (possible duplicate). Nothing was saved.');
+      press(w.document.getElementById('btnsave'), 'New patient 1: save the inquiry', w.document.querySelector('#frmice'));
+      for (var k3 = 0; k3 < 20; k3++) { await sleep(500); if (popupNo(w)) break; if (!w.document.getElementById('btnsave')) break; }
+      var mInq = await waitUrl(fr, /\/inquiry\/show\/(\d+)/);
+      made.inquiry = mInq[1];
+      var html = w.document.documentElement.innerHTML;
+      var pc = html.match(/\/payor\/create\/(\d+)\/(\d+)/);
+      made.episode = pc ? pc[2] : '';
+      fr.remove(); mark(i, true, 'inquiry ' + made.inquiry); i++;
+      if (!made.episode) throw new Error('Couldn\'t find the new episode for the payer.');
+
+      // 2. payer
+      mark(i, null, 'working');
+      fr = await frame('/payor/create/' + made.inquiry + '/' + made.episode);
+      w = fr.contentWindow; await idle(w);
+      var $ = w.jQuery;
+      var frm = [].find.call(w.document.forms, function (x) { return /\/payor$/.test(x.getAttribute('action') || ''); });
+      if (!frm) throw new Error('No payer form');
+      $('#collapseOne,#collapseThree,#bvf').collapse('show');
+      setv(w, '#insreltoclient', 'Self', frm); for (var k4 = 0; k4 < 25 && !$('#insfname').val(); k4++) await sleep(300);
+      setv(w, '#fundingsrc', 'Insurance', frm); await sleep(900);
+      setv(w, '#mccontract_id', D.contract.id, frm); for (var k5 = 0; k5 < 30 && !($('#payorname').val() && $.active === 0); k5++) await sleep(300); await sleep(600);
+      setv(w, '#planpriority', '1', frm); await sleep(500);
+      var sw = w.document.querySelector('.swal2-popup'); if (sw && getComputedStyle(sw).display !== 'none') { var cf = sw.querySelector('.swal2-confirm'); if (cf) press(cf, 'New patient 2: confirm the priority pop-up', frm); }
+      setv(w, '#policyhomestate', 'AR', frm);
+      $('#memberidnumber').val(f.member).trigger('input').trigger('change').trigger('blur');
+      setv(w, '#dateeffective', f.eff, frm);
+      if (f.group && frm.querySelector('#groupnumber')) $(frm).find('#groupnumber').val(f.group).trigger('change');
+      var o = function (n, val) { var el = frm.querySelector('#' + n); if (el) $(el).val(val).trigger('change'); };
+      o('contractyn', 'Yes'); o('eligibleyn', 'Yes'); o('preauthyn', f.auth); o('groupnumreq', f.group ? 'Yes' : 'No'); o('labyn', 'Yes'); o('otherpayoryn', 'No');
+      $(frm.querySelector('select#vstatus')).val('Verified').trigger('change');
+      var iv = frm.querySelector('[name=isverified][type=checkbox]'); if (iv && !iv.checked) iv.click();
+      setv(w, '#verifyresult', 'Teams VOB' + (D.v.verified ? ' verified ' + D.v.verified : '') + (D.v.rep ? ' by ' + D.v.rep : '') + (D.v.callRef ? ', call ref ' + D.v.callRef : '') + '. Entered with ' + TOOL + '.', frm);
+      var sober = frm.querySelector('[name=issoberliving]'); if (sober && sober.checked) sober.click();
+      await sleep(600);
+      var pfd = new FormData(frm), pg = function (k6) { return (pfd.get(k6) || '').trim(); };
+      var pbad = [];
+      if (pg('mccontract_id') !== D.contract.id) pbad.push('contract'); if (pg('planpriority') !== '1') pbad.push('priority');
+      if (pg('memberidnumber') !== f.member) pbad.push('member id'); if (pg('insreltoclient') !== 'Self') pbad.push('relationship');
+      if (!pg('insdob')) pbad.push('insured date of birth'); if (pfd.has('issoberliving')) pbad.push('sober living');
+      if (pbad.length) throw new Error('Payer form check failed: ' + pbad.join(', '));
+      var payList = async function () { var ph = await (await chotFetch('/inquiry/show/' + made.inquiry + '?section=payors', { credentials: 'same-origin' })).text(); return (ph.match(/\/payor\/(\d+)\/edit/g) || []).map(function (x) { return x.match(/\d+/)[0]; }); };
+      var p0 = await payList();
+      press(frm.querySelector('.SavePayor'), 'New patient 2: save the insurance', frm);
+      var newPayer = null;
+      for (var k7 = 0; k7 < 60 && !newPayer; k7++) { await sleep(700); popupNo(w); var p1 = await payList(); newPayer = p1.filter(function (x) { return p0.indexOf(x) < 0; })[0] || null; }
+      if (!newPayer) throw new Error('The insurance didn\'t save. Check the Payers tab before trying again.');
+      made.payer = newPayer;
+      fr.remove(); mark(i, true, 'payer ' + newPayer); i++;
+
+      // 3. admission
+      mark(i, null, 'working');
+      fr = await frame('/admission/create/' + made.inquiry);
+      w = fr.contentWindow; await idle(w);
+      var af = [].find.call(w.document.forms, function (x) { return /\/admission\/store$/.test(x.getAttribute('action') || ''); });
+      if (!af) { var bodyTxt = w.document.body.innerText.slice(0, 200); throw new Error('Admission page didn\'t open: ' + bodyTxt); }
+      var subSel = af.querySelector('[name=subprogram_id]');
+      if (!subSel || subSel.value !== sub) throw new Error('The admission page shows a different program (' + (subSel ? subSel.value : 'none') + '). Nothing was admitted.');
+      if (demo) throw new Error('Test patient: stopped before the admission. Ask Mendy to admit test patients.');
+      var dEl = af.querySelector('[name=dateadmission]'), tEl = af.querySelector('[name=timeadmission]');
+      if (dEl) w.jQuery(dEl).val(f.adate).trigger('change');
+      if (tEl) w.jQuery(tEl).val(f.atime).trigger('change');
+      await idle(w);
+      var afd = new FormData(af);
+      var pgmVal = afd.get('subprogram_id') || afd.get('potentialpgm_id') || afd.get('program_id');
+      made.admitProgram = pgmVal;
+      var saveBtn = [].find.call(af.querySelectorAll('button,input[type=submit]'), function (b) { return /save/i.test(b.textContent || b.value); });
+      if (!saveBtn) throw new Error('No Save button on the admission page');
+      press(saveBtn, 'New patient 3: save the admission', af);
+      for (var k8 = 0; k8 < 40; k8++) {
+        await sleep(500);
+        var u8 = ''; try { u8 = w.location.pathname; } catch (e) {}
+        if (/\/client\/index\//.test(u8)) break;
+        var ap = [].find.call(w.document.querySelectorAll('button,a'), function (b) { return /approve change/i.test(b.textContent) && b.offsetParent; });
+        if (ap) press(ap, 'New patient 3: approve the admission', af);
+        var err = w.document.querySelector('.alert-danger:not(.hidden), .help-block.with-errors li');
+        if (err && err.offsetParent && /required/i.test(err.textContent)) throw new Error('Admission refused: ' + err.textContent.trim().slice(0, 160));
+      }
+      var mCl = await waitUrl(fr, /\/client\/index\/(\d+)/);
+      made.client = mCl[1];
+      fr.remove(); mark(i, true, 'chart ' + made.client); i++;
+
+      // 4. allergies
+      mark(i, null, 'working');
+      fr = await frame('/client/index/' + made.client + '?section=medicalassess');
+      w = fr.contentWindow; await idle(w); $ = w.jQuery;
+      var rows = function () { return [].filter.call(w.document.querySelectorAll('#taballergies table tbody tr'), function (tr) { return !/No allergies to display/i.test(tr.textContent); }).map(function (tr) { return tr.textContent.replace(/\s+/g, ' ').trim(); }); };
+      for (var a = 0; a < items.length; a++) {
+        w.document.querySelector('#btnaddallergy').click();
+        var shown = function () { var mo = w.document.querySelector('#mdl_allergy_add'); return mo && $(mo).is(':visible') && /\b(in|show)\b/.test(mo.className) && w.getComputedStyle(mo).opacity === '1'; };
+        for (var k9 = 0; k9 < 40 && !shown(); k9++) await sleep(250); await sleep(800);
+        var n0 = rows().length;
+        if (items[a] === 'NKDA') { $('#mdl_allergy_add_allergytype').val('NKDA').trigger('change'); }
+        else {
+          $('#mdl_allergy_add_allergytype').val('Medication').trigger('change'); await sleep(300);
+          $('#mdl_allergy_add_substance').val(items[a]).trigger('input').trigger('change');
+          $('#mdl_allergy_add_reaction').val('Unknown (from prescreen)').trigger('input').trigger('change');
+          $('#mdl_allergy_add_howaddress').val('Ask the patient at intake').trigger('input').trigger('change');
+        }
+        await sleep(300);
+        press(w.document.querySelector('#btn_mdl_allergy_add_save'), 'New patient 4: save an allergy', w.document.querySelector('#mdl_allergy_add'));
+        for (var k10 = 0; k10 < 50 && rows().length <= n0; k10++) await sleep(300);
+        if (rows().length <= n0) throw new Error('Allergy "' + items[a] + '" didn\'t save. Add it on the chart.');
+      }
+      fr.remove(); mark(i, true, items.join(', ')); i++;
+
+      // 5. emergency contact (optional)
+      if (f.ecname) {
+        mark(i, null, 'working');
+        fr = await frame('/contact/create/' + made.inquiry);
+        w = fr.contentWindow; await idle(w); $ = w.jQuery;
+        var cf2 = [].find.call(w.document.forms, function (x) { return /\/contact$/.test(x.getAttribute('action') || ''); });
+        if (!cf2) throw new Error('No contact form');
+        var en = f.ecname.split(/\s+/);
+        var sv = function (n, val) { var el = cf2.querySelector('[name="' + n + '"]'); if (el) $(el).val(val).trigger('input').trigger('change'); return !!el; };
+        sv('fname', tc(en[0])); sv('lname', tc(en.slice(1).join(' ')));
+        sv('hphone', f.ecphone); sv('cphone', f.ecphone); sv('usstate', 'AR');
+        sv('reltoclient', tc(f.ecrel || 'Emergency contact'));
+        var ec = cf2.querySelector('[name=isemergencycontact]'); if (ec && !ec.checked) ec.click();
+        var csb = [].find.call(cf2.querySelectorAll('button,input[type=submit]'), function (b) { return /save/i.test(b.textContent || b.value); });
+        press(csb, 'New patient 5: save the emergency contact', cf2);
+        await waitUrl(fr, /\/client\/index\/\d+|\/inquiry\/show\/\d+/);
+        fr.remove(); mark(i, true); i++;
+      }
+
+      // 6. check that the chart opens
+      mark(i, null, 'working');
+      var ch = await (await chotFetch('/client/index/' + made.client, { credentials: 'same-origin' })).text();
+      var okName = ch.indexOf(f.last) > -1;
+      mark(i, okName, okName ? 'chart opens' : 'check the chart');
+      state.running = false;
+      sessionStorage.setItem('chot-np-last', JSON.stringify(made));
+      $id('chot-np-m').innerHTML = summary(f, D, items, made, false);
+    } catch (e) {
+      state.running = false;
+      try { if (fr) fr.remove(); } catch (x) {}
+      var list = Object.keys(made).map(function (k11) { return k11 + ' ' + made[k11]; }).join(', ');
+      if (e && e.practice && !list) {
+        // Practice mode: nothing was saved. Show what a real run does next.
+        for (var q = i; q < steps.length; q++) { var li = $id('chot-np-s' + q); if (li) { li.style.color = '#b45309'; li.querySelector('span').textContent = q === i ? '(practice: not saved)' : '(practice: not run)'; } }
+        $id('chot-np-m').innerHTML = summary(f, D, items, made, true);
+        return;
+      }
+      mark(i, false, e.message);
+      $id('chot-np-m').innerHTML = '<div style="background:#fef2f2;border:2px solid #b91c1c;border-radius:8px;padding:12px"><b>Stopped.</b> ' + esc(e.message) + '<br>' + (list ? 'Already saved: ' + esc(list) + '. <b>Don\'t run New patient again for this person.</b> Finish the rest on the chart or ask Mendy.' : 'Nothing was saved.') + '</div>';
+    }
+  }
+
+  // The last screen. Real run: what was saved. Practice run: what a real run would save.
+  function summary(f, D, items, made, practice) {
+    var short = f.first + ' ' + f.last.slice(0, 1).toUpperCase() + '.';
+    var lines = [
+      'The inquiry: name, date of birth, gender, phone and address',
+      'Insurance: ' + D.contract.name + ', marked Primary and Verified',
+      'Admission to ' + f.prog + ' on ' + usDate(f.adate) + ' at ' + t12(f.atime),
+      'Allergies: ' + items.join(', ')
+    ];
+    if (f.ecname) lines.push('Emergency contact: ' + f.ecname + (f.ecrel ? ' (' + f.ecrel + ')' : ''));
+    var list = '<ul style="margin:6px 0 6px 18px;padding:0">' + lines.map(function (x) { return '<li>' + esc(x) + '</li>'; }).join('') + '</ul>';
+    var later = f.ecname ? '' : '<div style="margin-top:4px">No emergency contact was given. Add one on the chart when you have it.</div>';
+    var tell = '<div style="margin-top:8px"><b>Tell the clinical team:</b> ' + esc(short) + ' is admitted to ' + esc(f.prog) + ' and needs a primary diagnosis and the assessment.</div>';
+    if (practice) return '<div style="background:#fffbeb;border:2px solid #d97706;border-radius:8px;padding:12px"><b>Practice run finished. Nothing was saved.</b><br>A real run saves these, in this order:' + list + later +
+      '<div style="margin-top:8px">Then it ends like this:</div>' + tell + '</div>';
+    return '<div style="background:#f0fdf4;border:2px solid #166534;border-radius:8px;padding:12px"><b>Done. ' + esc(f.first + ' ' + f.last) + ' is admitted to ' + esc(f.prog) + '.</b><br>Saved:' + list + later + tell +
+      '<div style="margin-top:8px"><a href="/client/index/' + made.client + '">Open the chart</a>, then click <b>Chart check</b> to see what is still missing.</div></div>';
+  }
+
+  return { openWizard: openWizard, frame: frame, idle: idle, busy: function () { return !!(state && state.running); } };
+})();
+
+
+// ---------- Discharge ----------
+var DCH = (function () {
+  var $id = function (id) { return document.getElementById(id); };
+  var sleep = function (ms) { return new Promise(function (r) { setTimeout(r, ms); }); };
+  var esc = function (s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); };
+  var strip = function (s) { return String(s == null ? '' : s).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim(); };
+  var tok = function () { return document.querySelector('meta[name="csrf-token"]').content; };
+  var H = { 'X-Requested-With': 'XMLHttpRequest', 'Accept': 'application/json' };
+  var post = async function (u, o) { var t = tok(); var r = await chotFetch(u, { method: 'POST', credentials: 'same-origin', headers: Object.assign({ 'X-CSRF-TOKEN': t }, H), body: new URLSearchParams(Object.assign({ _token: t }, o)) }); return r.json(); };
+  var CT = function (addDays) {
+    var d = new Date(Date.now() + (addDays || 0) * 864e5);
+    var p = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Chicago', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }).formatToParts(d);
+    var g = function (t) { return (p.find(function (x) { return x.type === t; }) || {}).value; };
+    return { date: g('year') + '-' + g('month') + '-' + g('day'), time: (g('hour') === '24' ? '00' : g('hour')) + ':' + g('minute') };
+  };
+  var mdy = function (iso) { var p = String(iso).split('-'); return p[1] + '/' + p[2] + '/' + p[0]; };
+  var btnCss = 'padding:9px 16px;border-radius:8px;border:0;background:#0f766e;color:#fff;font-weight:600;cursor:pointer;font-size:15px';
+  var state = { running: false };
+
+  function box(title, html, color) {
+    var b = $id('chot-dc');
+    if (!b) {
+      b = document.createElement('div'); b.id = 'chot-dc';
+      b.style.cssText = 'position:fixed;top:40px;left:50%;transform:translateX(-50%);z-index:2147483647;background:#fff;border:3px solid ' + (color || '#b45309') + ';border-radius:12px;padding:16px;width:min(680px,96vw);max-height:88vh;overflow:auto;font:15px system-ui,"Segoe UI",sans-serif;color:#111;box-shadow:0 8px 30px rgba(0,0,0,.3)';
+      document.body.appendChild(b);
+    }
+    b.style.borderColor = color || '#b45309';
+    b.innerHTML = '<div style="display:flex;justify-content:space-between;align-items:center"><b style="font-size:18px">' + esc(title) + '</b><button type="button" id="chot-dc-x" style="font-size:22px;border:0;background:none;cursor:pointer" title="Close">&times;</button></div>' + html;
+    $id('chot-dc-x').onclick = function () { if (state.running) { alert('Still working. Please wait until it finishes.'); return; } b.remove(); };
+    return b;
+  }
+  function frame(url, step, names) {
+    return new Promise(function (res, rej) {
+      try { guardOpen(url, step, names); } catch (e) { rej(e); return; }
+      var f = document.createElement('iframe');
+      f.style.cssText = 'position:fixed;left:-4000px;top:0;width:1440px;height:1000px;border:0';
+      var t = setTimeout(function () { rej(new Error('LightningStep didn\'t load ' + url)); }, 60000);
+      f.onload = function () { clearTimeout(t); res(f); };
+      f.src = url; document.body.appendChild(f);
+    });
+  }
+  async function idle(w, ms) { var end = Date.now() + (ms || 15000); await sleep(400); while (Date.now() < end && w.jQuery && w.jQuery.active > 0) await sleep(250); await sleep(300); }
+  var vis = function (w, el) { return el && w.getComputedStyle(el).display !== 'none' && w.getComputedStyle(el).visibility !== 'hidden' && (el.offsetWidth || el.offsetHeight || el.getClientRects().length); };
+  var href = function (w) { try { return w.location.pathname + w.location.search; } catch (e) { return ''; } };
+
+  // The LightningStep review and approval steps after Save on an admission
+  // TODO(live): LS Forms was built for the clinician's sign-in. Check under the office manager's sign-in that
+  // the approval box opens for her own discharge. If LightningStep sends the change to someone else to approve
+  // instead, this stops with "The approval box didn't open" after the request has already been sent.
+  async function approveFlow(w, reason, log) {
+    var $ = w.jQuery, d = w.document;
+    for (var k = 0; k < 60; k++) {
+      await sleep(500);
+      if (/\/inquiry\/show\/\d+/.test(href(w))) return 'saved';
+      var ap = [].find.call(d.querySelectorAll('button,a'), function (b) { return /approve change/i.test(b.textContent) && vis(w, b); });
+      if (ap) { log('Approving the change'); press(ap, 'Discharge: approve the change'); break; }
+      if (vis(w, d.getElementById('approvalReason'))) break;
+      var err = [].find.call(d.querySelectorAll('.alert-danger,.help-block'), function (e) { return vis(w, e) && strip(e.textContent).length > 3; });
+      if (err && k > 6) throw new Error('LightningStep said: ' + strip(err.textContent).slice(0, 200));
+    }
+    if (/\/inquiry\/show\/\d+/.test(href(w))) return 'saved';
+    // approval modal
+    for (var k2 = 0; k2 < 30 && !vis(w, d.getElementById('approvalReason')); k2++) await sleep(300);
+    await sleep(800);
+    var yes = d.getElementById('approvalYes');
+    if (!yes) throw new Error('The approval box didn\'t open.');
+    if (!yes.checked) { var lab = d.querySelector('label[for="approvalYes"]'); if (lab) lab.click(); if (!yes.checked) { yes.checked = true; $(yes).trigger('change'); } }
+    if (!yes.checked) throw new Error('Couldn\'t tick "update the affected items".');
+    $('#approvalReason').val(reason).trigger('input').trigger('change');
+    press(d.getElementById('approvalButton'), 'Discharge: confirm the approval box');
+    // SweetAlert: type CONFIRM
+    for (var k3 = 0; k3 < 30; k3++) {
+      await sleep(400);
+      var inp = d.querySelector('.swal2-input');
+      if (inp && vis(w, inp)) { inp.value = 'CONFIRM'; inp.dispatchEvent(new w.Event('input', { bubbles: true })); await sleep(300); press(d.querySelector('.swal2-confirm'), 'Discharge: type CONFIRM and save'); break; }
+      if (/\/inquiry\/show\/\d+/.test(href(w))) return 'saved';
+    }
+    for (var k4 = 0; k4 < 60; k4++) { await sleep(500); if (/\/inquiry\/show\/\d+/.test(href(w))) return 'saved'; }
+    throw new Error('The change didn\'t finish saving. Check the Admissions tab before trying again.');
+  }
+
+  // Who is this chart?
+  // TODO(live): on an inquiry page this takes the FIRST /client/index/<number> link in the page as this person's
+  // chart. Check that the inquiry page of a not-admitted person has no such link to anyone else (a recent
+  // patients menu, a duplicate list). Chart check does not use this: it matches the census row by inquiry id.
+  async function patient() {
+    var cid = (location.pathname.match(/\/client\/index\/(\d+)/) || [])[1];
+    var inq = (location.pathname.match(/\/inquiry\/show\/(\d+)/) || [])[1];
+    if (!cid && inq) { var ih = await (await chotFetch('/inquiry/show/' + inq, { credentials: 'same-origin' })).text(); cid = (ih.match(/\/client\/index\/(\d+)/) || [])[1]; }
+    if (!cid) throw new Error('Open the patient\'s chart first.');
+    var cen = await post('/home/census', { draw: 1, start: 0, length: 2000, 'programfilter[]': 0 });
+    var row = (cen.data || []).find(function (r) { return String(r.client_id) === String(cid) && /Cross Hope/i.test(strip(r.location)); });
+    if (!row) throw new Error('This patient isn\'t on today\'s CrossHope census, so there\'s no active admission to change.');
+    inq = inq || String(row.inquiry_id);
+    var adm = await post('/admission/getadmissionsdatatable', { inquiry_id: inq, client_id: cid, profile: 'client', draw: 1 });
+    var cur = (adm.data || []).find(function (a) { return /admitted/i.test(strip(a.status)); });
+    if (!cur) throw new Error('Couldn\'t find an open admission for this patient.');
+    var nm = String(row.lnamefname || '').split('|');
+    return { cid: cid, inq: inq, adm: String(cur.id), program: strip(row.pgmname), payer: strip(row.payor), name: (nm[1] || '') + ' ' + (nm[0] || ''), short: (nm[1] || '').replace(/^./, function (c) { return c.toUpperCase(); }) + ' ' + (nm[0] || '').slice(0, 1).toUpperCase() + '.', since: row.datepgmadmission || '', admDate: String(cur.datetimeadmission || '') };
+  }
+
+  // ---------------- Discharge ----------------
+  var DC = {
+    done: { label: 'Completed the program', type: '1', code: '01' },
+    left: { label: 'Left on their own / against advice', type: '3', code: '07' },
+    staff: { label: 'Staff discharged them', type: '2', code: '01' },
+    hosp: { label: 'Went to a medical hospital', type: '5', code: '02' },
+    psych: { label: 'Went to a psychiatric hospital', type: '5', code: '65' }
+  };
+  async function openDischarge() {
+    var P;
+    box('Discharge', '<p>Loading...</p>');
+    try { P = await patient(); } catch (e) { box('Discharge', '<p style="color:#b91c1c">' + esc(e.message) + '</p>'); return; }
+    var now = CT();
+    box('Discharge ' + P.short, '<p style="margin:6px 0">' + esc(P.name) + ' is in <b>' + esc(P.program) + '</b>' + (P.payer ? ' (' + esc(P.payer) + ')' : '') + '.</p>' +
+      '<p style="margin:10px 0 4px"><b>Why are they leaving?</b></p>' +
+      Object.keys(DC).map(function (k) { return '<label style="display:block;margin:4px 0"><input type="radio" name="chot-dc-why" value="' + k + '"> ' + esc(DC[k].label) + '</label>'; }).join('') +
+      '<p style="margin:10px 0 4px"><b>When did they leave?</b> <input id="chot-dc-d" type="date" value="' + now.date + '"> <input id="chot-dc-t" type="time" value="' + now.time + '"></p>' +
+      '<div style="font-size:13px;color:#555">"Last night" means 8:00 PM, "this morning" 9:00 AM. Use the last day they were here.</div>' +
+      '<p style="margin:10px 0 4px"><b>What happened</b> (one line, it goes in the discharge reason)</p><input id="chot-dc-r" style="width:100%;box-sizing:border-box;padding:6px" placeholder="e.g. Left after group, told staff she was going home">' +
+      '<div id="chot-dc-log" style="margin:10px 0;font-size:14px"></div><button type="button" id="chot-dc-go" style="' + btnCss + '">Check and discharge</button>', '#b91c1c');
+    $id('chot-dc-go').onclick = async function () {
+      var why = (document.querySelector('input[name=chot-dc-why]:checked') || {}).value;
+      var dd = $id('chot-dc-d').value, tt = $id('chot-dc-t').value, rr = $id('chot-dc-r').value.trim();
+      var lg = $id('chot-dc-log');
+      if (!why || !dd || !tt || rr.length < 5) { lg.innerHTML = '<span style="color:#b91c1c">Pick a reason, the date and time, and write what happened.</span>'; return; }
+      if (dd > CT().date) { lg.innerHTML = '<span style="color:#b91c1c">The date can\'t be in the future.</span>'; return; }
+      // look for attendance after the discharge date
+      lg.textContent = 'Checking attendance after ' + mdy(dd) + '...';
+      var later = [];
+      var dt = new Date(dd + 'T12:00:00');
+      for (var i = 1; i <= 7; i++) {
+        var x = new Date(dt.getTime() + i * 864e5); var iso = x.toISOString().slice(0, 10); if (iso > CT().date) break;
+        try { var a = await post('/attendance/attendeddatatable', { location_id: 21, datechosen: iso, service_id: 0, draw: 1, start: 0, length: 1000 }); if ((a.data || []).some(function (r) { return strip(r.name).toLowerCase().indexOf(P.name.split(' ').slice(-1)[0].toLowerCase()) > -1 && strip(r.name).toLowerCase().indexOf(P.name.split(' ')[0].toLowerCase()) > -1; })) later.push(mdy(iso)); } catch (e) {}
+      }
+      if (later.length) { lg.innerHTML = '<span style="color:#b91c1c">Stopped. ' + esc(P.short) + ' has attendance marked after the discharge date (' + later.join(', ') + '). Check the date, or ask Mendy.</span>'; return; }
+      if (!confirm((practiceOn() ? 'PRACTICE RUN. Nothing will be saved.\n\n' : '') + 'Discharge ' + P.name + ' on ' + mdy(dd) + ' at ' + t12(tt) + ' (' + DC[why].label + ')? This can\'t be undone here.')) return;
+      state.running = true; $id('chot-dc-go').disabled = true;
+      var fr;
+      try {
+        lg.textContent = 'Opening the admission...';
+        fr = await frame('/admission/' + P.adm + '/edit');
+        var w = fr.contentWindow, $ = w.jQuery, d = w.document; await idle(w);
+        var radio = d.querySelector('input[name=status][value=Discharged]');
+        if (!radio) throw new Error('No Discharged option on the admission page.');
+        radio.click(); $(radio).trigger('change'); await sleep(600);
+        var S = function (n, v) { var el = d.querySelector('[name="' + n + '"]'); if (!el) throw new Error('missing ' + n); $(el).val(v).trigger('input').trigger('change'); };
+        S('datedischarge', dd); S('timedischarge', tt); S('dctype_id', DC[why].type); await sleep(300); S('dcstatuscode', DC[why].code); S('dcreason', rr + ' (entered with ' + TOOL + ')');
+        var fu = d.getElementById('isfollowup'); if (fu && fu.checked) { var fl = d.querySelector('label[for="isfollowup"]'); if (fl) fl.click(); if (fu.checked) { fu.checked = false; $(fu).trigger('change'); } }
+        await sleep(400);
+        var chk = { date: d.querySelector('[name=datedischarge]').value, time: d.querySelector('[name=timedischarge]').value, type: d.querySelector('[name=dctype_id]').value, code: d.querySelector('[name=dcstatuscode]').value, follow: fu ? fu.checked : false };
+        if (chk.date !== dd || chk.time.slice(0, 5) !== tt || chk.type !== DC[why].type || chk.code !== DC[why].code || chk.follow) throw new Error('The form didn\'t take the values (' + JSON.stringify(chk) + '). Nothing was saved.');
+        lg.textContent = 'Saving the discharge...';
+        press(d.getElementById('btnsubmit'), 'Discharge: save the discharge');
+        await approveFlow(w, 'Discharge entered with ' + TOOL + ': ' + rr, function (m) { lg.textContent = m + '...'; });
+        fr.remove();
+        var adm = await post('/admission/getadmissionsdatatable', { inquiry_id: P.inq, client_id: P.cid, profile: 'client', draw: 1 });
+        var row = (adm.data || []).find(function (a) { return String(a.id) === P.adm; });
+        var ok = row && /discharg/i.test(strip(row.status));
+        state.running = false;
+        lg.innerHTML = ok ? '<div style="background:#f0fdf4;border:2px solid #166534;border-radius:8px;padding:10px"><b>Done.</b> ' + esc(P.short) + ' is discharged as of ' + mdy(dd) + ' at ' + esc(t12(tt)) + ' (' + esc(DC[why].label) + ').<br>Unity Living: tell Jason the discharge date if they live there.</div>'
+          : '<span style="color:#b91c1c">Saved, but the Admissions tab doesn\'t show Discharged yet. Check it before doing anything else.</span>';
+      } catch (e) {
+        state.running = false; try { if (fr) fr.remove(); } catch (x) {}
+        if (e && e.practice) {
+          // Practice mode: the form was filled in and checked in a hidden frame, then thrown away.
+          // TODO(live): confirm that opening /admission/<id>/edit, picking Discharged and filling the fields
+          // WITHOUT clicking Save changes nothing in LightningStep (no row in the admission's Activity History).
+          // Until that is checked, practise Discharge on a Demo patient only.
+          $id('chot-dc-go').disabled = false;
+          lg.innerHTML = '<div style="background:#fffbeb;border:2px solid #d97706;border-radius:8px;padding:10px"><b>Practice run finished. Nothing was saved.</b> ' + esc(P.short) + ' is still admitted.<br>A real run saves the discharge for ' + mdy(dd) + ' at ' + esc(t12(tt)) + ' (' + esc(DC[why].label) + ').</div>';
+          return;
+        }
+        lg.innerHTML = '<div style="background:#fef2f2;border:2px solid #b91c1c;border-radius:8px;padding:10px"><b>Stopped.</b> ' + esc(e.message) + '<br>Check the Admissions tab before trying again.</div>';
+      }
+    };
+  }
+
+  return { openDischarge: openDischarge, post: post, strip: strip, busy: function () { return !!state.running; } };
+})();
+
+// ---------- Chart check (read only) ----------
+// Three parts: (a) small readers, one per place the facts come from; (b) the
+// parsers and the rules, evaluateChart(), near the top of this file, which need
+// no page; (c) the panel. Every reader only READS: a GET of a page or a list, or
+// one of the list POSTs in READ_ONLY_POST. When a read fails, or the answer does
+// not look as expected, the reader returns { unknown: true } and the panel shows
+// "Couldn't check". The pages and lists were seen on the live site on 5 Dec 2026
+// (read only, on a test chart, signed in as Director of Operations).
+// TODO(live): these reads were only tried under the Director of Operations sign-in. Run Chart check once under
+// the office manager's OWN sign-in and compare each row with the chart: the chart page (payer table, emergency
+// box), /payor/<id>, the diagnosis list, the consent list and the appointments list. A sign-in without one of
+// those rights should give "Couldn't check"; make sure none of them answers with an empty list instead.
+var CK = (function () {
+  var sleep = function (ms) { return new Promise(function (r) { setTimeout(r, ms); }); };
+  var strip = DCH.strip;
+  var JSON_H = { 'X-Requested-With': 'XMLHttpRequest', 'Accept': 'application/json' };
+  // The time now at the clinic (Central), as "YYYY-MM-DDTHH:MM".
+  var nowCentral = function () {
+    var p = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Chicago', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }).formatToParts(new Date());
+    var g = function (t) { return (p.find(function (x) { return x.type === t; }) || {}).value; };
+    return g('year') + '-' + g('month') + '-' + g('day') + 'T' + (g('hour') === '24' ? '00' : g('hour')) + ':' + g('minute');
+  };
+
+  // (a) readers. Each returns plain facts, or { unknown: true }.
+
+  // readAdmission: the census list and the admissions list, the same two reads
+  // the Discharge button makes. Also fills in the other id (chart or inquiry)
+  // and the open admission's episode id, which the consent list needs.
+  // A census row has no episode id (its current_episode is something else).
+  async function readAdmission(ctx) {
+    var cen = await DCH.post('/home/census', { draw: 1, start: 0, length: 2000, 'programfilter[]': 0 });
+    if (!cen || !Array.isArray(cen.data)) return { unknown: true };
+    var rows = cen.data.filter(function (r) { return (ctx.clientId ? String(r.client_id) === String(ctx.clientId) : String(r.inquiry_id) === String(ctx.inquiryId)) && String(r.isdc) !== '1'; });
+    var row = rows.filter(function (r) { return /Cross Hope/i.test(strip(r.location)); })[0] || rows[0];
+    if (!row) return { admitted: false };
+    ctx.clientId = ctx.clientId || String(row.client_id || '');
+    ctx.inquiryId = ctx.inquiryId || String(row.inquiry_id || '');
+    // `payor` is the payer name on the census row. The rules use it only when the chart's own payer table
+    // could not be read (see evaluateChart).
+    var out = { admitted: true, program: strip(row.pgmname), since: strip(row.datepgmadmission), location: strip(row.location), payerName: strip(row.payor) };
+    try {
+      var adm = await DCH.post('/admission/getadmissionsdatatable', { inquiry_id: ctx.inquiryId, client_id: ctx.clientId, profile: 'client', draw: 1 });
+      if (adm && Array.isArray(adm.data)) {
+        var open = adm.data.filter(function (a) { return /admitted/i.test(strip(a.status)); })[0];
+        var ep = open ? strip(open.episode_id) : '';
+        out.openAdmission = !!open;
+        out.episodeId = ctx.episodeId = /^\d+$/.test(ep) ? ep : '';
+      }
+    } catch (e) {}
+    return out;
+  }
+
+  // The chart page, read once per check and shared by readPayers and readContacts (kept on ctx, which lives
+  // only as long as one check). LightningStep sends the whole chart for any section; this is the address that
+  // was seen. Gives the page's HTML, or null when it could not be read.
+  function chartPage(ctx) {
+    if (!ctx.clientId) return Promise.resolve(null);
+    if (!ctx.chartHtml) {
+      ctx.chartHtml = chotFetch('/client/index/' + encodeURIComponent(ctx.clientId) + '?section=finance', { credentials: 'same-origin', headers: { 'X-Requested-With': 'XMLHttpRequest' } }).then(function (res) {
+        if (!res.ok || String(res.url || '').indexOf('/client/index/' + ctx.clientId) < 0) return null;
+        return res.text();
+      }).catch(function () { return null; });
+    }
+    return ctx.chartHtml;
+  }
+
+  // readPayers: the payer table on the chart page, then the primary payer's own page for the "verified" box
+  // and whether a member ID is filled in. Only ACTIVE payers go in the list. The member ID and the policy
+  // number are never kept: parsePayerView() hands back yes or no.
+  async function readPayers(ctx, adm) {
+    var censusName = (adm && adm.payerName) || '';
+    var html = await chartPage(ctx);
+    var rows = html ? parsePayerRows(html) : null;
+    // No chart yet, no payer table, or a row whose Active? answer can't be read: fall back to the count.
+    if (!rows || rows.some(function (r) { return r.active === null; })) return readPayerCount(ctx, censusName);
+    var active = rows.filter(function (r) { return r.active === true; });
+    var prim = active.filter(function (r) { return r.primary; })[0], view = null;
+    if (prim) {
+      try {
+        var res = await chotFetch('/payor/' + encodeURIComponent(prim.id), { credentials: 'same-origin' });
+        if (res.ok && String(res.url || '').indexOf('/payor/' + prim.id) > -1) view = parsePayerView(await res.text());
+      } catch (e) {}
+      if (view && view.unknown) view = null; // not a payer's page (a sign-in page, say): go by the table alone
+    }
+    var list = active.map(function (r) {
+      var v = r === prim ? view : null;
+      return { name: r.name, primary: r.primary, verified: v && typeof v.verified === 'boolean' ? v.verified : r.listVerified, hasMemberId: v ? v.hasMemberId : null };
+    });
+    return { count: rows.length, censusPayerName: censusName, list: list };
+  }
+  // The fallback: the Payers list on the inquiry page, the same read New patient uses to see that a payer
+  // saved. It only gives how many payers there are (list: null), so Primary, Verified and the member ID show
+  // "Couldn't check".
+  async function readPayerCount(ctx, censusName) {
+    if (!ctx.inquiryId) return { unknown: true };
+    var res = await chotFetch('/inquiry/show/' + ctx.inquiryId + '?section=payors', { credentials: 'same-origin' });
+    if (!res.ok || String(res.url || '').indexOf('/inquiry/show/' + ctx.inquiryId) < 0) return { unknown: true };
+    var ph = await res.text();
+    var ids = uniq((ph.match(/\/payor\/(\d+)\/edit/g) || []).map(function (x) { return x.match(/\d+/)[0]; }));
+    return { count: ids.length, censusPayerName: censusName, list: null };
+  }
+
+  // readAllergies: the Allergies table in the chart's Medical section, read in a
+  // hidden frame the same way New patient reads it before and after it adds one.
+  // (The chart page read by chartPage() can't be used for this: in that HTML the
+  // table always says "No allergies to display". The rows are filled in later by script.)
+  async function readAllergies(ctx) {
+    if (!ctx.clientId) return { unknown: true };
+    var fr;
+    try {
+      fr = await NP.frame('/client/index/' + ctx.clientId + '?section=medicalassess');
+      var w = fr.contentWindow; await NP.idle(w);
+      for (var k = 0; k < 20 && !w.document.querySelector('#taballergies table tbody tr'); k++) await sleep(300);
+      var trs = [].slice.call(w.document.querySelectorAll('#taballergies table tbody tr'));
+      if (!trs.length) return { unknown: true };
+      var rows = trs.filter(function (tr) { return !/No allergies to display/i.test(tr.textContent); }).map(function (tr) { return tr.textContent.replace(/\s+/g, ' ').trim(); });
+      // TODO(live): confirm that a saved "NKDA" row shows the letters NKDA (or "No known") in this table.
+      return { count: rows.length, nkda: rows.some(function (t) { return /\bNKDA\b|no known/i.test(t); }) };
+    } finally { try { if (fr) fr.remove(); } catch (e) {} }
+  }
+
+  // readContacts: the emergency contact box on the chart page (the same read as readPayers).
+  async function readContacts(ctx) {
+    var html = await chartPage(ctx);
+    return html ? parseEmergency(html) : { unknown: true };
+  }
+
+  // readDiagnosis: the chart's diagnosis list. Only "is there an active primary one" is kept.
+  async function readDiagnosis(ctx) {
+    if (!ctx.clientId) return { unknown: true };
+    var id = encodeURIComponent(ctx.clientId);
+    var res = await chotFetch('/clientdx/profile/records/' + id + '?clientId=' + id, { credentials: 'same-origin', headers: JSON_H });
+    return res.ok ? pickPrimaryDiagnosis(await res.json()) : { unknown: true };
+  }
+
+  // readConsents: the list of consents on the chart. LightningStep sends no rows at all when the episode id
+  // is left out, so without the open admission's episode (readAdmission) this says "unknown", never "none".
+  // The titles are only matched by the rules. They are never shown, logged or stored.
+  async function readConsents(ctx) {
+    if (!ctx.clientId || !ctx.inquiryId || !ctx.episodeId) return { unknown: true };
+    var j = await DCH.post('/listconsent/getconsents', { inquiry_id: ctx.inquiryId, clientId: ctx.clientId, episode_id: ctx.episodeId, filterByEntity: 1 });
+    return j && !j.practice ? parseConsents(j) : { unknown: true };
+  }
+
+  // readAppointments: this person's upcoming appointments. ("timeframe=past" also works; "future" is refused.)
+  async function readAppointments(ctx) {
+    if (!ctx.inquiryId) return { unknown: true };
+    var res = await chotFetch('/api/v1/inquiries/' + encodeURIComponent(ctx.inquiryId) + '/appointments?timeframe=upcoming&page=1&per_page=10', { credentials: 'same-origin', headers: { 'Accept': 'application/json' } });
+    return res.ok ? pickNextAppointment(await res.json(), nowCentral()) : { unknown: true };
+  }
+
+  // readAdmission runs first, because the others need the ids it finds. The rest run side by side.
+  async function gather() {
+    var ctx = { clientId: (location.pathname.match(/\/client\/index\/(\d+)/) || [])[1] || '', inquiryId: (location.pathname.match(/\/inquiry\/show\/(\d+)/) || [])[1] || '' };
+    var safe = function (fn) { return Promise.resolve().then(fn).catch(function () { return { unknown: true }; }); };
+    var admission = await safe(function () { return readAdmission(ctx); });
+    var rest = await Promise.all([readPayers, readContacts, readAllergies, readDiagnosis, readConsents, readAppointments].map(function (fn) { return safe(function () { return fn(ctx, admission); }); }));
+    return { ids: { clientId: ctx.clientId, inquiryId: ctx.inquiryId }, admission: admission, payers: rest[0], contacts: rest[1], allergies: rest[2], diagnosis: rest[3], consents: rest[4], appointments: rest[5] };
+  }
+
+  // (c) the panel
+  var LOOK = { ok: { color: '#166534', bg: '#f0fdf4', word: 'Done' }, missing: { color: '#b91c1c', bg: '#fef2f2', word: 'Missing' }, warn: { color: '#b45309', bg: '#fffbeb', word: 'Look' } };
+  function render(box, items) {
+    var body = box.querySelector('#chot-check-body'); body.innerHTML = '';
+    var n = { ok: 0, missing: 0, warn: 0 };
+    items.forEach(function (it) { n[it.status] = (n[it.status] || 0) + 1; });
+    var sum = document.createElement('div'); sum.style.cssText = 'margin:6px 0 10px;font-weight:600';
+    sum.textContent = (n.missing ? n.missing + ' to fix' : 'Nothing to fix') + ', ' + n.warn + ' to look at, ' + n.ok + ' done.';
+    body.appendChild(sum);
+    ['missing', 'warn', 'ok'].forEach(function (status) {
+      items.filter(function (it) { return it.status === status; }).forEach(function (it) {
+        var k = LOOK[it.status] || LOOK.warn;
+        var row = document.createElement('div');
+        row.setAttribute('data-check', it.id); row.setAttribute('data-status', it.status);
+        row.style.cssText = 'display:flex;gap:10px;align-items:flex-start;padding:8px 10px;margin:5px 0;border-radius:8px;border-left:6px solid ' + k.color + ';background:' + k.bg;
+        var tag = document.createElement('span'); tag.textContent = k.word; tag.style.cssText = 'flex:0 0 62px;font-weight:700;color:' + k.color; row.appendChild(tag);
+        var mid = document.createElement('div'); mid.style.cssText = 'flex:1';
+        var lab = document.createElement('b'); lab.textContent = it.label; mid.appendChild(lab);
+        var det = document.createElement('div'); det.style.cssText = 'color:#333;font-size:14px'; det.textContent = it.detail; mid.appendChild(det);
+        row.appendChild(mid);
+        if (it.fixUrl && it.status !== 'ok') {
+          var a = document.createElement('a'); a.href = it.fixUrl; a.textContent = it.status === 'missing' ? 'Fix' : 'Open';
+          a.style.cssText = 'flex:0 0 auto;align-self:center;padding:5px 12px;border-radius:8px;background:' + k.color + ';color:#fff;font-weight:700;text-decoration:none';
+          row.appendChild(a);
+        }
+        body.appendChild(row);
+      });
+    });
+  }
+  async function open() {
+    var old = document.getElementById('chot-check');
+    if (old) { old.remove(); return; }
+    var box = document.createElement('div');
+    box.id = 'chot-check';
+    box.style.cssText = 'position:fixed;top:40px;left:50%;transform:translateX(-50%);z-index:2147483647;background:#fff;border:3px solid #7c3aed;border-radius:12px;padding:16px;width:min(680px,96vw);max-height:88vh;overflow:auto;font:15px system-ui,"Segoe UI",sans-serif;color:#111;box-shadow:0 8px 30px rgba(0,0,0,.3)';
+    box.innerHTML = '<div style="display:flex;justify-content:space-between;align-items:center"><b style="font-size:18px">Chart check</b><span><button type="button" id="chot-check-again" style="border:1px solid #ccc;background:#fff;border-radius:6px;padding:4px 10px;cursor:pointer;margin-right:6px">Check again</button><button type="button" id="chot-check-x" style="font-size:22px;border:0;background:none;cursor:pointer" title="Close">&times;</button></span></div>' +
+      '<div id="chot-check-body" style="margin-top:8px"></div>' +
+      '<div style="margin-top:10px;color:#555;font-size:13px">This only reads the chart. It changes nothing. Green is done, red is missing, amber is something to look at.</div>';
+    document.body.appendChild(box);
+    box.querySelector('#chot-check-x').onclick = function () { box.remove(); };
+    var run = async function () {
+      var body = box.querySelector('#chot-check-body');
+      body.textContent = 'Reading the chart...';
+      try { render(box, evaluateChart(await gather())); }
+      catch (e) { body.textContent = 'The chart could not be read. Make sure you are signed in to LightningStep, then click Check again.'; }
+    };
+    box.querySelector('#chot-check-again').onclick = run;
+    run();
+  }
+
+  return { open: open, gather: gather, readAdmission: readAdmission, readPayers: readPayers, readContacts: readContacts, readAllergies: readAllergies, readDiagnosis: readDiagnosis, readConsents: readConsents, readAppointments: readAppointments };
+})();
+
+  } // end of lightningStep()
+
+  // ---------- start ----------
+  // Under node (the tests) there is no page: hand out the parts that need none, and stop.
+  if (typeof window === 'undefined' || typeof document === 'undefined') {
+    if (typeof module !== 'undefined' && module.exports) {
+      module.exports = {
+        VERSION: VERSION, CLIPS: CLIPS, PRACTICE: PRACTICE,
+        tc: tc, isoDate: isoDate, t12: t12, usDate: usDate,
+        parseVob: parseVob, parsePrescreen: parsePrescreen, textToLines: textToLines, pickContract: pickContract,
+        isStraightMedicaid: isStraightMedicaid, programType: programType, requestedProgram: requestedProgram, programRule: programRule,
+        evaluateChart: evaluateChart, pdfText: pdfText,
+        parsePayerRows: parsePayerRows, parsePayerView: parsePayerView, parseEmergency: parseEmergency,
+        pickPrimaryDiagnosis: pickPrimaryDiagnosis, parseConsents: parseConsents, pickNextAppointment: pickNextAppointment,
+        practiceOn: practiceOn, guard: guard, isWrite: isWrite, savesWhenOpened: savesWhenOpened, fieldNames: fieldNames, chotFetch: chotFetch, press: press, guardOpen: guardOpen
+      };
+    }
+    return;
+  }
+  if (location.hostname === 'restaurabh.sharepoint.com') { sharepointLetter(); return; }
+  if (location.hostname === 'chtc.lightningstep.com') lightningStep();
+})();

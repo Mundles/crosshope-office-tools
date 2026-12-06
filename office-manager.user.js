@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         CrossHope Office Tools
 // @namespace    https://crosshopetreatment.com/office-tools
-// @version      0.1.4
-// @description  CrossHope office helpers for LightningStep: New patient (Teams VOB + prescreen PDF to an admitted chart), Chart check, Discharge, ROI, New letter (CrossHope letterhead in Word) and Help.
+// @version      0.2.0
+// @description  CrossHope office helpers for LightningStep: New patient (PHP, IOP or Outpatient, from the Teams VOB), Chart check, Insurance (a changed insurance), Discharge, ROI, New letter (CrossHope letterhead in Word) and Help.
 // @author       CrossHope
 // @match        https://chtc.lightningstep.com/*
 // @match        https://restaurabh.sharepoint.com/sites/RestauraBH/*
@@ -25,7 +25,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.1.4';
+  var VERSION = '0.2.0';
   // Written into LightningStep notes so the record shows which tool made the entry.
   var TOOL = 'Office Tools';
 
@@ -33,6 +33,7 @@
   const CLIPS = {
     newPatient: '',
     chartCheck: '',
+    insurance: '',
     discharge: '',
     roi: '',
     newLetter: '',
@@ -186,7 +187,9 @@
     v.group = line(/^[ \t]*GROUP[ \t]*(?:#|NUMBER|NO\.?)[ \t]*:[ \t]*(.+)$/im);
     v.effective = line(/EFFECTIVE[ \t]+DATE[ \t]*:?[ \t]*(\d{1,2}\/\d{1,2}\/\d{4})/i);
     v.authReq = line(/AUTH(?:ORIZATION)?[ \t]+REQUIRED[ \t]*:?[ \t]*(Yes|No)/i);
-    v.verified = line(/DATE[ \t]+VERIFIED[ \t]*:?[ \t]*(\d{1,2}\/\d{1,2}\/\d{4})/i);
+    // The year may be written with two digits or four. This line now decides whether the insurance is saved as
+    // Verified (0.2.0), so a short year must not read as "no date".
+    v.verified = line(/DATE[ \t]+VERIFIED[ \t]*:?[ \t]*(\d{1,2}\/\d{1,2}\/(?:\d{4}|\d{2}))(?!\d)/i);
     v.callRef = line(/CALL[ \t]+REF(?:ERENCE)?[ \t]*#?[ \t]*:?[ \t]*([A-Za-z0-9-]+)/i);
     v.rep = line(/INSURANCE[ \t]+REP[ \t]*:?[ \t]*(.+)/i);
     // Added for Office Tools: the program the VOB asks for, when it has such a line (used by programRule).
@@ -242,6 +245,10 @@
     return res;
   }
 
+  // The contracts pickContract() can hand back, as [contract id, name]. New patient's Outpatient screen offers
+  // this list when there is no insurance line to go by (0.2.0).
+  var CONTRACTS = [['70', 'Caresource Arkansas'], ['60', 'Arkansas Total Care'], ['27', 'Ambetter of Arkansas'], ['3', 'BCBS Arkansas'], ['43', 'Medicaid Arkansas']];
+
   // ----- program by insurance (CrossHope's rule) -----
   // Medicaid Arkansas (straight Medicaid, contract 43: not a PASSE, Ambetter,
   // CareSource or Blue plan) goes to IOP. Every other payer goes to PHP.
@@ -252,6 +259,19 @@
     var n = String(payerName || '');
     return /medicaid/i.test(n) && !/passe|caresource|total care|ambetter|blue/i.test(n);
   }
+  // What the rule gives for a contract: 'IOP' for Medicaid Arkansas, 'PHP' for every other payer.
+  function ruleProgram(contractId) { return String(contractId) === RULE_IOP_CONTRACT ? 'IOP' : 'PHP'; }
+
+  // ----- Outpatient (0.2.0) -----
+  // LightningStep's outpatient program at Cross Hope: name "OP", program_id 21, subprogram_id 3 (seen live
+  // 6 Dec 2026: 22 admissions since June). The IOP and PHP insurance rule does not cover it.
+  var OP_SUB = '3', OP_LABEL = 'Outpatient (OP)';
+  // Is this LightningStep program name the outpatient one? "OP" (and "OP.", "Outpatient") yes; "IOP", "OBOT" no.
+  // Seen live (night of 5 to 6 Dec 2026, a demo patient admitted to OP with this tool): Chart check read "In
+  // Outpatient (OP) since ..." and its rule row was green, so the census names the program in a way this takes.
+  // If a chart ever reads "In <something else>", the census calls the program by another name: add it here.
+  function isOutpatient(programName) { return /^(?:OP|outpatient)(?![A-Za-z0-9])/i.test(String(programName || '').trim()); }
+
   // 'IOP' or 'PHP' for a LightningStep program name ("IOP", "PHP", "IOP. 1", "PHP."), '' for anything else.
   function programType(programName) {
     var p = String(programName || '').trim();
@@ -289,6 +309,86 @@
     res.reason = res.program === 'IOP' ? 'Medicaid Arkansas goes to IOP.' : (c.name || 'This payer') + ' is not Medicaid Arkansas, so it goes to PHP.';
     var other = wanted.filter(function (x) { return x[1] !== res.program; })[0];
     if (other) res.note = 'The ' + other[0] + ' asked for ' + other[1] + '. CrossHope\'s rule picks ' + res.program + ' for this insurance. Change it only if Mendy said so.';
+    return res;
+  }
+
+  // ----- is this VOB for the person on the chart? (no page needed, 0.2.0) -----
+  // The same compare New patient makes between the prescreen and the VOB: the chart's name must hold the VOB's
+  // last name (letters only, capitals or not), and the two dates of birth must be the same day.
+  // v: { name, dob } from the VOB. chart: { name, dob } from LightningStep. A date is "MM/DD/YYYY" or "YYYY-MM-DD".
+  // Returns { name, dob }, each true (agrees), false (does not) or null (one side is empty or can't be read, so
+  // there was nothing to compare).
+  function samePerson(v, chart) {
+    v = v || {}; chart = chart || {};
+    var letters = function (s) { return String(s || '').toLowerCase().replace(/[^a-z]/g, ''); };
+    var day = function (s) { s = String(s || '').trim(); var m = s.match(/^\d{4}-\d{2}-\d{2}/); return m ? m[0] : (/^\d{1,2}\/\d{1,2}\/\d{2,4}$/.test(s) ? isoDate(s) : ''); };
+    var nm = String(v.name || '').trim().split(/\s+/), last = letters(nm[nm.length - 1]), have = letters(chart.name);
+    var a = day(v.dob), b = day(chart.dob);
+    return { name: last && have ? have.indexOf(last) > -1 : null, dob: a && b ? a === b : null };
+  }
+
+  // "2026-12-01" -> "2026-11-30". '' when it is not a date.
+  var dayBefore = function (iso) {
+    var m = String(iso || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!m) return '';
+    var d = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3]) - 864e5);
+    return isNaN(d) ? '' : d.toISOString().slice(0, 10);
+  };
+
+  // ----- the message for the VOB chat in Teams (no page needed, 0.2.0) -----
+  // Plain lines with the same labels parseVob() reads, so the message can be pasted back into New patient or
+  // Insurance later. kind: 'added' (New patient) or 'insurance' (the Insurance button).
+  // d: { name, dob, insurance, contractId, member, group, eff, verified, program, adate, atime, old }.
+  //   dob, eff, verified, adate and old.ended are "YYYY-MM-DD" or "MM/DD/YYYY". verified '' gives "not verified".
+  //   old: { name, ended: its last day, or '' when it was kept as secondary }, or null when there was none.
+  // The member ID is in this message because the office manager typed or pasted it herself a moment ago. It is
+  // put on the screen for her to copy into Teams. It is never stored and never logged.
+  function chatMessage(kind, d) {
+    d = d || {};
+    var one = function (s) { return String(s == null ? '' : s).replace(/\s+/g, ' ').trim(); };
+    var day = function (s) { s = one(s); return /^\d{4}-\d{2}-\d{2}/.test(s) ? usDate(s) : s; };
+    // "MEDICAID ID" only when parseVob() would read it back as one: Medicaid Arkansas and ten digits.
+    var medicaid = String(d.contractId) === RULE_IOP_CONTRACT && /^\d{10}$/.test(one(d.member));
+    var out = [
+      kind === 'insurance' ? 'INSURANCE UPDATED IN LIGHTNINGSTEP' : 'ADDED TO LIGHTNINGSTEP',
+      'NAME: ' + one(d.name),
+      'DOB: ' + day(d.dob),
+      'INSURANCE PROVIDER: ' + one(d.insurance),
+      (medicaid ? 'MEDICAID ID: ' : 'MEMBER ID: ') + one(d.member),
+      'GROUP #: ' + (one(d.group) || 'N/A'),
+      'EFFECTIVE DATE: ' + day(d.eff),
+      'DATE VERIFIED: ' + (day(d.verified) || 'not verified')
+    ];
+    if (kind === 'insurance') {
+      var old = d.old && one(d.old.name) ? d.old : null;
+      out.push('OLD INSURANCE: ' + (old ? one(old.name) + (old.ended ? ', ended ' + day(old.ended) : ', kept as secondary') : 'none on the chart'));
+    } else {
+      out.push('PROGRAM: ' + one(d.program));
+      out.push('ADMITTED: ' + day(d.adate) + (d.atime ? ' at ' + t12(d.atime) : ''));
+    }
+    return out.join('\n');
+  }
+
+  // ----- Insurance: did the change land? (no page needed, 0.2.0) -----
+  // rows: what parsePayerRows() read from the chart's payer table AFTER the save.
+  // want: { newId: the new payer's id ('' when it is not known), before: the payer ids that were on the chart
+  //         before the save, oldId: the old primary payer's id ('' when there was none), ended: true when its
+  //         last day was set, false when it was kept }.
+  // The new payer must be Primary and active. The old one must be not active (ended), or active and Secondary
+  // (kept). Returns { ok, newOk, oldOk, newRow, oldRow }. With no rows at all nothing is ok.
+  function checkInsuranceChange(rows, want) {
+    want = want || {};
+    var res = { ok: false, newOk: false, oldOk: false, newRow: null, oldRow: null };
+    if (!Array.isArray(rows)) return res;
+    var before = (want.before || []).map(String), newId = String(want.newId || ''), oldId = String(want.oldId || '');
+    res.newRow = rows.filter(function (r) { return r && (newId ? String(r.id) === newId : before.indexOf(String(r.id)) < 0); })[0] || null;
+    res.oldRow = oldId ? rows.filter(function (r) { return r && String(r.id) === oldId; })[0] || null : null;
+    res.newOk = !!res.newRow && res.newRow.primary === true && res.newRow.active === true;
+    if (!oldId) res.oldOk = true;
+    else if (!res.oldRow) res.oldOk = false;
+    else if (want.ended) res.oldOk = res.oldRow.active === false;
+    else res.oldOk = res.oldRow.active === true && /^secondary$/i.test(String(res.oldRow.priority || '').trim());
+    res.ok = res.newOk && res.oldOk;
     return res;
   }
 
@@ -525,8 +625,8 @@
     if (unk(A)) cant('admitted', L1, 'Open the chart and look.', chart(''));
     else if (!A.admitted) add('admitted', L1, 'missing', 'Not on today\'s census. This person is not admitted yet, or was already discharged.', inq ? '/inquiry/show/' + inq : chart(''));
     else if (!String(A.program || '').trim()) add('admitted', L1, 'missing', 'Admitted, but no program shows.', chart(''));
-    else if (A.openAdmission === false) add('admitted', L1, 'warn', 'On the census in ' + A.program + ', but the admissions list shows no open admission. Ask Mendy.', chart(''));
-    else add('admitted', L1, 'ok', 'In ' + A.program + (A.since ? ' since ' + A.since : '') + '.', '');
+    else if (A.openAdmission === false) add('admitted', L1, 'warn', 'On the census in ' + (isOutpatient(A.program) ? OP_LABEL : A.program) + ', but the admissions list shows no open admission. Ask Mendy.', chart(''));
+    else add('admitted', L1, 'ok', 'In ' + (isOutpatient(A.program) ? OP_LABEL : A.program) + (A.since ? ' since ' + A.since : '') + '.', '');
 
     // 2. program fits the insurance (a warning only, never an error)
     var L2 = 'Program fits the insurance';
@@ -536,6 +636,8 @@
     var payerName = (prim && String(prim.name || '').trim()) || (!unk(A) && A.payerName) || (!unk(P) && P.censusPayerName) || '';
     if (unk(A)) cant('program-rule', L2, 'Open the chart and look.', '');
     else if (!A.admitted || !String(A.program || '').trim()) add('program-rule', L2, 'warn', 'Nothing to check until the patient is admitted.', '');
+    // Outpatient is a program of its own (0.2.0): correct as it stands, and the IOP and PHP rule is not applied.
+    else if (isOutpatient(A.program)) add('program-rule', L2, 'ok', OP_LABEL + ' is the right program for an outpatient. The insurance rule for IOP and PHP does not apply.', '');
     else if (!programType(A.program)) add('program-rule', L2, 'ok', 'In ' + A.program + '. The IOP and PHP rule does not cover this program.', '');
     else if (!payerName) cant('program-rule', L2, 'No insurance name shows on the chart or the census.', '');
     else {
@@ -838,7 +940,7 @@ async function pdfText(bytes, inflate) {
 
   // Never print the buttons or the boxes.
   var st = document.createElement('style');
-  st.textContent = '@media print{#chot-bar,#chot-np,#chot-dc,#chot-roi,#chot-check,#chot-help,#chot-practice-banner{display:none!important}}';
+  st.textContent = '@media print{#chot-bar,#chot-np,#chot-dc,#chot-roi,#chot-check,#chot-ins,#chot-help,#chot-practice-banner{display:none!important}}';
   document.head.appendChild(st);
 
   // The button bar sits at the bottom LEFT (LS Forms uses the bottom right).
@@ -872,6 +974,7 @@ async function pdfText(bytes, inflate) {
   bar.appendChild(mk('chot-np-btn', 'New patient', '#0f766e', function () { NP.openWizard(); }));
   if (/\/(client\/index|inquiry\/show)\/\d+/.test(location.pathname)) {
     bar.appendChild(mk('chot-check-btn', 'Chart check', '#7c3aed', function () { CK.open(); }));
+    bar.appendChild(mk('chot-ins-btn', 'Insurance', '#0e7490', function () { INS.open(); }));
     bar.appendChild(mk('chot-dc-btn', 'Discharge', '#b91c1c', function () { DCH.openDischarge(); }));
   }
   bar.appendChild(mk('chot-roi-btn', 'ROI', '#4338ca', function () { openRoi(); }));
@@ -894,8 +997,9 @@ async function pdfText(bytes, inflate) {
     box.id = 'chot-help';
     box.style.cssText = 'position:fixed;left:18px;bottom:74px;z-index:2147483647;background:#fff;border:3px solid #475569;border-radius:12px;padding:16px;width:min(560px,94vw);max-height:78vh;overflow:auto;font:15px system-ui,"Segoe UI",sans-serif;color:#111;box-shadow:0 8px 30px rgba(0,0,0,.3)';
     var items = [
-      ['New patient', 'newPatient', 'Paste the VOB from Teams and drop the prescreen PDF. Check one screen, then save. It makes the inquiry, the insurance, the admission and the allergies.'],
+      ['New patient', 'newPatient', 'Pick PHP or IOP, or Outpatient. Paste the newest VOB message from the VOB chat in Teams. For PHP or IOP, drop the prescreen PDF too. Outpatient has no prescreen. Check one screen, then save. It makes the inquiry, the insurance, the admission and the allergies, and gives you a message to paste in the VOB chat.'],
       ['Chart check', 'chartCheck', 'Shows what a chart still needs. It only reads the chart. It changes nothing.'],
+      ['Insurance', 'insurance', 'For a patient whose insurance changed. Open the chart, click Insurance and paste the newest VOB message. It adds the new insurance as Primary, ends the old one or keeps it as secondary, and gives you a message to paste in the VOB chat.'],
       ['Discharge', 'discharge', 'Discharges a patient who has left. You pick why and when.'],
       ['ROI', 'roi', 'Starts a Release of Information for a patient. You fill in who it goes to and get it signed.'],
       ['New letter', 'newLetter', 'Opens a new letter on CrossHope letterhead in Word.'],
@@ -923,7 +1027,7 @@ async function pdfText(bytes, inflate) {
     pb.textContent = on ? 'Turn practice mode off' : 'Turn practice mode on';
     pb.style.cssText = 'margin-top:6px;padding:7px 12px;border-radius:8px;border:0;background:#475569;color:#fff;font-weight:600;cursor:pointer';
     pb.onclick = function () {
-      if (NP.busy() || DCH.busy()) { alert('Still working. Please wait until it finishes.'); return; }
+      if (NP.busy() || DCH.busy() || INS.busy()) { alert('Still working. Please wait until it finishes.'); return; }
       if (!confirm(on ? 'Turn practice mode OFF? After this the buttons save to LightningStep for real.' : 'Turn practice mode ON? The Office Tools buttons will save nothing until you turn it off.')) return;
       try { if (on) localStorage.removeItem(PRACTICE_KEY); else localStorage.setItem(PRACTICE_KEY, '1'); } catch (e) { alert('Practice mode could not be changed on this computer. Tell Mendy.'); return; }
       location.reload();
@@ -934,6 +1038,21 @@ async function pdfText(bytes, inflate) {
     var ver = document.createElement('div'); ver.style.cssText = 'margin-top:8px;color:#777;font-size:12px'; ver.textContent = 'CrossHope Office Tools ' + VERSION + '. Stuck? Ask Mendy.'; box.appendChild(ver);
     document.body.appendChild(box);
     document.getElementById('chot-help-x').onclick = function () { box.remove(); };
+  }
+
+  // The Copy button under a "Message for the VOB chat" box (New patient and Insurance, 0.2.0): puts the box's
+  // text on her clipboard. When the browser won't allow that, the text is selected so Ctrl+C copies it.
+  function wireCopy(btn, ta) {
+    if (!btn || !ta) return;
+    btn.onclick = function () {
+      var done = function () { btn.textContent = 'Copied'; setTimeout(function () { btn.textContent = 'Copy'; }, 4000); };
+      var byHand = function () {
+        var ok = false;
+        try { ta.focus(); ta.select(); ok = document.execCommand('copy'); } catch (e) {}
+        if (ok) done(); else btn.textContent = 'Press Ctrl+C to copy';
+      };
+      try { navigator.clipboard.writeText(ta.value).then(done, byHand); } catch (e) { byHand(); }
+    };
   }
 
   // ROI picker: type a patient's name, pick them, click Create ROI. That makes
@@ -1118,8 +1237,35 @@ var NP = (function () {
   }
   var btnCss = 'padding:9px 16px;border-radius:8px;border:0;background:#0f766e;color:#fff;font-weight:600;cursor:pointer;font-size:15px';
 
+  var linkCss = 'background:none;border:0;padding:0;color:#0f766e;text-decoration:underline;cursor:pointer;font-size:14px';
+
+  // The first screen (0.2.0): PHP or IOP (the VOB and the prescreen, as before), or Outpatient (the VOB only).
   function openWizard() {
-    state = { vob: null, pre: null, running: false };
+    if (state && state.running) { alert('Still working. Please wait until it finishes.'); return; }
+    state = { vob: null, pre: null, running: false, mode: '' };
+    box('<p style="margin:10px 0 8px">Which program is this person coming in to?</p>' +
+      '<div style="display:flex;gap:10px;flex-wrap:wrap">' +
+      '<button type="button" id="chot-np-pick-php" style="' + btnCss + ';flex:1;padding:16px;font-size:17px">PHP or IOP</button>' +
+      '<button type="button" id="chot-np-pick-op" style="' + btnCss + ';flex:1;padding:16px;font-size:17px;background:#155e75">Outpatient</button></div>' +
+      '<div style="margin:10px 0 0;color:#555;font-size:14px">PHP or IOP: have the VOB message and the prescreen PDF ready. Outpatient: the VOB message only. Outpatient has no prescreen.</div>');
+    $id('chot-np-pick-php').onclick = function () { paste('PHPIOP'); };
+    $id('chot-np-pick-op').onclick = function () { paste('OP'); };
+  }
+  // The paste screen. mode 'PHPIOP' is the screen 0.1 opened with. mode 'OP' is Outpatient: one box, no prescreen.
+  function paste(mode) {
+    state = { vob: null, pre: null, running: false, mode: mode };
+    if (mode === 'OP') {
+      box('<p style="margin:8px 0">1. Paste the newest VOB message from the VOB chat in Teams.</p>' +
+        '<textarea id="chot-np-v" rows="6" style="width:100%;box-sizing:border-box;border:2px solid #99f6e4;border-radius:8px;padding:8px" placeholder="Paste the VOB here (Ctrl+V)"></textarea>' +
+        '<div id="chot-np-m" style="margin:10px 0;color:#555;font-size:14px">Outpatient has no prescreen. The VOB is used for name, date of birth, address and insurance. You fill in the rest on the next screen.</div>' +
+        '<button type="button" id="chot-np-go" style="' + btnCss + '">Check and review</button>' +
+        '<button type="button" id="chot-np-novob" style="' + linkCss + ';margin-left:14px">I have no VOB message yet</button>' +
+        '<div style="margin-top:12px"><button type="button" id="chot-np-home" style="' + linkCss + ';color:#555">Back to the first screen</button></div>');
+      $id('chot-np-go').onclick = function () { review(false); };
+      $id('chot-np-novob').onclick = function () { review(true); };
+      $id('chot-np-home').onclick = openWizard;
+      return;
+    }
     box('<p style="margin:8px 0">1. In Teams, open the VOB reply in <b>Crosshope VOB-Insurance-Billing</b>, select the whole message, copy it, and paste it here.</p>' +
       '<textarea id="chot-np-v" rows="5" style="width:100%;box-sizing:border-box;border:2px solid #99f6e4;border-radius:8px;padding:8px" placeholder="Paste the VOB here (Ctrl+V)"></textarea>' +
       '<p style="margin:12px 0 6px">2. Drop the prescreen PDF here (from the Outlook email or OneDrive).</p>' +
@@ -1133,7 +1279,7 @@ var NP = (function () {
     drop.ondragleave = function () { drop.style.background = ''; };
     drop.ondrop = function (e) { e.preventDefault(); drop.style.background = ''; if (e.dataTransfer.files[0]) readPdf(e.dataTransfer.files[0]); };
     file.onchange = function () { if (file.files[0]) readPdf(file.files[0]); };
-    $id('chot-np-go').onclick = review;
+    $id('chot-np-go').onclick = function () { review(false); };
   }
   async function readPdf(f) {
     var drop = $id('chot-np-d');
@@ -1153,48 +1299,82 @@ var NP = (function () {
     }
   }
 
-  async function review() {
-    var v = parseVob($id('chot-np-v').value);
+  // Looks for someone with this name on the census and among the open inquiries. Reads only.
+  async function findDups(first, last) {
+    var dups = [];
+    var t = document.querySelector('meta[name="csrf-token"]').content;
+    var post = async function (u, o) { var b = new URLSearchParams(Object.assign({ _token: t }, o)); var r = await chotFetch(u, { method: 'POST', credentials: 'same-origin', headers: { 'X-CSRF-TOKEN': t, 'X-Requested-With': 'XMLHttpRequest', 'Accept': 'application/json' }, body: b }); return r.json(); };
+    var strip = function (s) { return String(s == null ? '' : s).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim(); };
+    var cen = await post('/home/census', { draw: 1, start: 0, length: 2000, 'programfilter[]': 0 });
+    var inq = await post('/home/inquirys', { draw: 1, start: 0, length: 1000 });
+    var L = last.toLowerCase(), F = first.toLowerCase();
+    (cen.data || []).forEach(function (r) { var s = strip(r.lnamefname || r.name).toLowerCase(); if (s.indexOf(L) > -1 && s.indexOf(F.slice(0, 3)) > -1) dups.push('On the census: ' + strip(r.lnamefname || r.name) + ' (MRN ' + strip(r.mrn) + ', ' + strip(r.pgmname) + ')'); });
+    (inq.data || []).forEach(function (r) { var s = strip(r.fnamelname || r.name).toLowerCase(); if (s.indexOf(L) > -1 && s.indexOf(F.slice(0, 3)) > -1) dups.push('Open inquiry: ' + strip(r.fnamelname || r.name) + ' (inquiry ' + r.id + ')'); });
+    return dups;
+  }
+  var dupBox = function (dups) { return '<div style="background:#fef2f2;border:2px solid #b91c1c;border-radius:8px;padding:10px;margin:8px 0"><b>This person may already be in LightningStep:</b><br>' + dups.map(esc).join('<br>') + '<br><label><input type="checkbox" id="chot-np-dupok"> I checked. This is a different person.</label></div>'; };
+
+  // blank: true only from "I have no VOB message yet" on the Outpatient screen (an empty form).
+  async function review(blank) {
+    var op = state.mode === 'OP';
+    blank = op && blank === true;
+    var v = parseVob(blank ? '' : $id('chot-np-v').value);
     var m = $id('chot-np-m');
-    if (!v.name || !v.dob) { m.innerHTML = '<span style="color:#b91c1c">The VOB paste needs at least NAME and DOB lines. Copy the whole VOB reply from Teams.</span>'; return; }
-    var pre = state.pre || {};
+    if (!blank && (!v.name || !v.dob)) { m.innerHTML = '<span style="color:#b91c1c">The VOB paste needs at least NAME and DOB lines. Copy the whole VOB ' + (op ? 'message from Teams. If there is no VOB yet, click "I have no VOB message yet".' : 'reply from Teams.') + '</span>'; return; }
+    // Outpatient has no prescreen: nothing is taken from one, even if one was read before she picked Outpatient.
+    var pre = op ? {} : (state.pre || {});
     var nm = v.name.split(/\s+/);
     var first = tc(nm[0]), last = tc(nm[nm.length - 1]);
     var demo = /^demo$/i.test(first);
-    var c = pickContract(v, demo);
+    // Outpatient with no insurance line to go by (no VOB yet, or a VOB without one): she picks the insurance from
+    // the contract list on the review screen. A VOB that names a plan still goes through the contract map.
+    var pickIns = op && !(v.insurance || v.plan || v.planType);
+    var c = pickIns ? { id: '', name: '', program: '', flags: [] } : pickContract(v, demo);
     // Program by insurance: Medicaid Arkansas goes to IOP, every other payer to PHP.
     // A VOB or prescreen that asks for anything other than IOP or PHP stops here.
-    var pr = programRule(c, v, pre);
+    // Outpatient: the program is fixed, so neither "Program wanted" nor the rule is looked at.
+    var pr = op ? { program: 'OP', reason: '', stop: '', note: '' } : programRule(c, v, pre);
     var stop = [c.stop, pr.stop].filter(Boolean).join(' ');
+    if (!op && pr.stop && /out[\s-]*patient|\bop\b/i.test(String(v.program || '') + ' ' + String(pre.program || ''))) stop += ' If this person is coming to Outpatient, click New patient again and pick Outpatient.';
+    // The Medicaid note talks about the IOP and PHP rule. For Outpatient only the payer part of it applies.
+    if (op) c.flags = c.flags.map(function (x) { return x.replace('the payer and program change (PHP)', 'the payer changes'); });
     var warn = [];
-    if (!state.pre) warn.push('No prescreen was read. Gender, allergies and referral source must be filled in below.');
-    if (pre.name && pre.name.toLowerCase().replace(/[^a-z]/g, '').indexOf(last.toLowerCase().replace(/[^a-z]/g, '')) < 0) warn.push('The prescreen name (' + pre.name + ') doesn\'t match the VOB. The VOB spelling is used.');
-    if (pre.dob && isoDate(pre.dob) && isoDate(pre.dob) !== isoDate(v.dob)) warn.push('The prescreen date of birth doesn\'t match the VOB. The VOB date is used.');
+    if (!op) {
+      if (!state.pre) warn.push('No prescreen was read. Gender, allergies and referral source must be filled in below.');
+      if (pre.name && pre.name.toLowerCase().replace(/[^a-z]/g, '').indexOf(last.toLowerCase().replace(/[^a-z]/g, '')) < 0) warn.push('The prescreen name (' + pre.name + ') doesn\'t match the VOB. The VOB spelling is used.');
+      if (pre.dob && isoDate(pre.dob) && isoDate(pre.dob) !== isoDate(v.dob)) warn.push('The prescreen date of birth doesn\'t match the VOB. The VOB date is used.');
+    }
     if (/yes/i.test(v.authReq)) warn.push('The VOB says authorization is required. Get it before services.');
     c.flags.forEach(function (f) { warn.push(f); });
     if (pr.note) warn.push(pr.note);
+    // The insurance is saved as Verified only when the VOB has a DATE VERIFIED line with a date (0.2.0).
+    if (blank) warn.push('No VOB message yet: every box starts empty, and the insurance will be saved as NOT verified. When the VOB is done, mark the insurance Verified on the chart.');
+    else if (!v.verified) warn.push('The VOB has no DATE VERIFIED line with a date (like DATE VERIFIED: 12/01/2026). The insurance will be saved as NOT verified.');
     // duplicate check (census and open inquiries, by name)
     m.textContent = 'Checking for an existing record...';
     var dups = [];
-    try {
-      var t = document.querySelector('meta[name="csrf-token"]').content;
-      var post = async function (u, o) { var b = new URLSearchParams(Object.assign({ _token: t }, o)); var r = await chotFetch(u, { method: 'POST', credentials: 'same-origin', headers: { 'X-CSRF-TOKEN': t, 'X-Requested-With': 'XMLHttpRequest', 'Accept': 'application/json' }, body: b }); return r.json(); };
-      var strip = function (s) { return String(s == null ? '' : s).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim(); };
-      var cen = await post('/home/census', { draw: 1, start: 0, length: 2000, 'programfilter[]': 0 });
-      var inq = await post('/home/inquirys', { draw: 1, start: 0, length: 1000 });
-      var L = last.toLowerCase(), F = first.toLowerCase();
-      (cen.data || []).forEach(function (r) { var s = strip(r.lnamefname || r.name).toLowerCase(); if (s.indexOf(L) > -1 && s.indexOf(F.slice(0, 3)) > -1) dups.push('On the census: ' + strip(r.lnamefname || r.name) + ' (MRN ' + strip(r.mrn) + ', ' + strip(r.pgmname) + ')'); });
-      (inq.data || []).forEach(function (r) { var s = strip(r.fnamelname || r.name).toLowerCase(); if (s.indexOf(L) > -1 && s.indexOf(F.slice(0, 3)) > -1) dups.push('Open inquiry: ' + strip(r.fnamelname || r.name) + ' (inquiry ' + r.id + ')'); });
-    } catch (e) { warn.push('Couldn\'t check the census for a duplicate. LightningStep will still check on save.'); }
+    if (first && last) {
+      try { dups = await findDups(first, last); }
+      catch (e) { warn.push('Couldn\'t check the census for a duplicate. LightningStep will still check on save.'); }
+    }
     var now = CT();
     var gender = pre.gender || '';
-    var allergies = /^\s*no\b/i.test(pre.allergiesYN || '') ? 'NKDA' : (pre.allergies || '');
-    state.data = { first: first, last: last, demo: demo, v: v, pre: pre, contract: c };
+    // Outpatient starts at NKDA (there is no prescreen to say). She asks the patient and changes it if needed.
+    var allergies = op ? 'NKDA' : (/^\s*no\b/i.test(pre.allergiesYN || '') ? 'NKDA' : (pre.allergies || ''));
+    state.data = { first: first, last: last, demo: demo, v: v, pre: pre, contract: c, op: op, blank: blank, pickIns: pickIns };
     var row = function (label, html) { return '<tr><td style="padding:4px 8px 4px 0;color:#555;white-space:nowrap;vertical-align:top">' + label + '</td><td style="padding:4px 0">' + html + '</td></tr>'; };
     var inp = function (id, val, w) { return '<input id="' + id + '" value="' + esc(val) + '" style="width:' + (w || '100%') + ';box-sizing:border-box;padding:5px;border:1px solid #bbb;border-radius:6px">'; };
-    var dupHtml = dups.length ? '<div style="background:#fef2f2;border:2px solid #b91c1c;border-radius:8px;padding:10px;margin:8px 0"><b>This person may already be in LightningStep:</b><br>' + dups.map(esc).join('<br>') + '<br><label><input type="checkbox" id="chot-np-dupok"> I checked. This is a different person.</label></div>' : '';
+    var dupHtml = dups.length ? dupBox(dups) : '';
     var stopHtml = stop ? '<div style="background:#fef2f2;border:2px solid #b91c1c;border-radius:8px;padding:10px;margin:8px 0"><b>Stopped:</b> ' + esc(stop) + '</div>' : '';
-    box(dupHtml + stopHtml +
+    var verLine = '<div style="color:#555;font-size:12px">' + (v.verified ? 'Verified ' + esc(v.verified) + ' (from the VOB). It will be saved as Verified.' : 'No verified date. It will be saved as NOT verified.') + '</div>';
+    var insRow = pickIns
+      ? '<select id="chot-npf-ins" style="padding:5px"><option value="">Pick one</option>' + CONTRACTS.map(function (x) { return '<option value="' + x[0] + '">' + esc(x[1]) + '</option>'; }).join('') + '</select> <span style="color:#555">No insurance was read from a VOB. Pick the one on the card. If it is not in this list, ask Mendy.</span>' + verLine
+      : (c.stop ? '<b style="color:#b91c1c">Not set</b>' : '<b>' + esc(c.name) + '</b> (contract ' + c.id + ') <span style="color:#555">from the VOB: ' + esc(v.insurance) + (v.plan ? ', ' + esc(v.plan) : '') + '</span>' + verLine);
+    var demoNote = demo ? ' <b style="color:#0f766e">(test patient: it stops before the admission)</b>' : '';
+    var progRow = op
+      ? '<b>' + OP_LABEL + '</b><input type="hidden" id="chot-npf-prog" value="OP">' + demoNote + '<div style="color:#555">Outpatient goes to the OP program. The insurance rule for IOP and PHP does not apply.</div>'
+      : '<select id="chot-npf-prog" style="padding:5px"><option value="IOP"' + (pr.program === 'IOP' ? ' selected' : '') + '>IOP</option><option value="PHP"' + (pr.program === 'PHP' ? ' selected' : '') + '>PHP</option></select> <span style="color:#555">' + esc(pr.reason) + (pre.program ? ' The prescreen asked for: ' + esc(pre.program) + '.' : '') + (v.program ? ' The VOB asked for: ' + esc(v.program) + '.' : '') + '</span>' + demoNote;
+    box('<div id="chot-np-dup">' + dupHtml + '</div>' + stopHtml +
       (warn.length ? '<div style="background:#fffbeb;border:1px solid #d97706;border-radius:8px;padding:8px 10px;margin:8px 0;font-size:14px">' + warn.map(function (w) { return '&bull; ' + esc(w); }).join('<br>') + '</div>' : '') +
       '<p style="margin:6px 0;font-size:14px;color:#555">Check everything. Fix anything here. ' + (practiceOn() ? 'Practice mode is on, so nothing will be saved.' : 'Nothing is saved until you click <b>Save to LightningStep</b>.') + '</p>' +
       '<table style="width:100%;border-collapse:collapse;font-size:14px">' +
@@ -1204,23 +1384,37 @@ var NP = (function () {
       row('Phone', inp('chot-npf-phone', (v.phone || pre.phone || '').replace(/[^\d]/g, ''), '160px')) +
       row('Street', inp('chot-npf-street', v.street || '')) +
       row('City, state, ZIP', inp('chot-npf-city', v.city || '', '45%') + ' ' + inp('chot-npf-state', v.state || 'AR', '60px') + ' ' + inp('chot-npf-zip', v.zip || '', '90px')) +
-      row('Insurance', c.stop ? '<b style="color:#b91c1c">Not set</b>' : '<b>' + esc(c.name) + '</b> (contract ' + c.id + ') <span style="color:#555">from the VOB: ' + esc(v.insurance) + (v.plan ? ', ' + esc(v.plan) : '') + '</span>') +
+      row('Insurance', insRow) +
       row(c.id === '43' ? 'Medicaid ID' : 'Member ID', inp('chot-npf-member', c.id === '43' ? (v.medicaidId || v.memberId) : (v.memberId || v.medicaidId), '220px')) +
       row('Group number', inp('chot-npf-group', v.group || '', '220px')) +
       row('Effective date', '<input id="chot-npf-eff" type="date" value="' + esc(isoDate(v.effective)) + '" style="padding:5px">') +
       row('Authorization needed', '<select id="chot-npf-auth" style="padding:5px"><option' + (/yes/i.test(v.authReq) ? ' selected' : '') + '>Yes</option><option' + (/yes/i.test(v.authReq) ? '' : ' selected') + '>No</option></select>') +
-      row('Program', '<select id="chot-npf-prog" style="padding:5px"><option value="IOP"' + (pr.program === 'IOP' ? ' selected' : '') + '>IOP</option><option value="PHP"' + (pr.program === 'PHP' ? ' selected' : '') + '>PHP</option></select> <span style="color:#555">' + esc(pr.reason) + (pre.program ? ' The prescreen asked for: ' + esc(pre.program) + '.' : '') + (v.program ? ' The VOB asked for: ' + esc(v.program) + '.' : '') + '</span>' + (demo ? ' <b style="color:#0f766e">(test patient: it stops before the admission)</b>' : '')) +
+      row('Program', progRow) +
       row('Admission', '<input id="chot-npf-adate" type="date" value="' + now.date + '" style="padding:5px"> <input id="chot-npf-atime" type="time" value="' + now.time + '" style="padding:5px"> <span style="color:#555">Can\'t be changed after saving.</span>') +
-      row('Allergies', inp('chot-npf-allergy', allergies) + '<div style="color:#555;font-size:12px">Type NKDA for no known allergies, or list them with commas between. Each one is saved as a medication allergy with reaction "Unknown". Fix the type and reaction on the chart if you know them.</div>') +
+      row('Allergies', inp('chot-npf-allergy', allergies) + '<div style="color:#555;font-size:12px">Type NKDA for no known allergies, or list them with commas between. Each one is saved as a medication allergy with reaction "Unknown". Fix the type and reaction on the chart if you know them.' + (op ? ' NKDA is filled in to start: ask the patient, and change it if there are allergies.' : '') + '</div>') +
       row('Referral source', inp('chot-npf-ref', pre.referral || '')) +
-      row('Screened by', inp('chot-npf-screen', pre.screenedBy || '')) +
+      row(op ? 'Entered by' : 'Screened by', inp('chot-npf-screen', pre.screenedBy || '') + (op ? '<div style="color:#555;font-size:12px">Your own first and last name. It goes on the inquiry as the caller.</div>' : '')) +
       row('Emergency contact', inp('chot-npf-ecname', '', '45%') + ' ' + inp('chot-npf-ecrel', '', '25%') + ' ' + inp('chot-npf-ecphone', '', '25%') + '<div style="color:#555;font-size:12px">Name, relationship, phone. Leave blank if you don\'t have one yet.</div>') +
       '</table>' +
       '<div id="chot-np-m" style="margin:10px 0;font-size:14px"></div>' +
       '<button type="button" id="chot-np-back" style="padding:9px 14px;border-radius:8px;border:1px solid #999;background:#fff;cursor:pointer">Back</button> ' +
       (stop ? '' : '<button type="button" id="chot-np-run" style="' + btnCss + '">' + (practiceOn() ? 'Practice run (saves nothing)' : 'Save to LightningStep') + '</button>'));
-    $id('chot-np-back').onclick = openWizard;
-    if ($id('chot-np-run')) $id('chot-np-run').onclick = function () {
+    $id('chot-np-back').onclick = function () { paste(state.mode); };
+    if ($id('chot-np-run')) $id('chot-np-run').onclick = async function () {
+      if (state.running || state.checking) return;
+      // No VOB: the name is typed on this screen, so the look for an existing record happens now, and again
+      // when the name has been changed since the last look.
+      if (blank) {
+        var f1 = tc(($id('chot-npf-first').value || '').trim()), l1 = tc(($id('chot-npf-last').value || '').trim());
+        if (f1 && l1 && state.dupFor !== f1 + '|' + l1) {
+          state.checking = true; $id('chot-np-m').textContent = 'Checking for an existing record...';
+          try { dups = await findDups(f1, l1); } catch (e) { dups = []; }
+          state.checking = false;
+          if (!$id('chot-np-m') || !$id('chot-np-dup')) return; // the box was closed while it looked
+          state.dupFor = f1 + '|' + l1; $id('chot-np-m').textContent = '';
+          $id('chot-np-dup').innerHTML = dups.length ? dupBox(dups) : '';
+        }
+      }
       if (dups.length && !($id('chot-np-dupok') && $id('chot-np-dupok').checked)) { $id('chot-np-m').innerHTML = '<span style="color:#b91c1c">Tick the box in the red section first, or close this and open the existing record.</span>'; return; }
       run();
     };
@@ -1255,32 +1449,128 @@ var NP = (function () {
     el.val(val).trigger('input').trigger('change').trigger('blur');
     return el.val();
   }
+  // Seen live (6 Dec 2026): when Primary is picked on the payer page and the chart already has a Primary, LightningStep
+  // shows an information pop-up, "Warning: This priority already exists with a different payor.", with one button, OK.
+  // It comes after its own lookup (POST /payor/preparepriorityplan), so it can show a second or two late. Until OK is
+  // clicked, Save does nothing. OK saves nothing by itself.
   function popupNo(w) {
     var d = w.document; var p = d.querySelector('.swal2-popup');
     if (p && getComputedStyle(p).display !== 'none') { var b = p.querySelector('.swal2-cancel') || p.querySelector('.swal2-deny'); if (b && getComputedStyle(b).display !== 'none') { b.click(); return true; } }
     return false;
   }
 
+  // ----- the payer step (New patient step 2, and the Insurance button's step 1) -----
+  // Opens LightningStep's New Payer page for this inquiry and episode in a hidden frame, fills it, checks the
+  // form, saves it, and waits until the new payer shows in the inquiry's payer list. Gives back the new payer's id.
+  // These are the same lines New patient ran in 0.1, moved into one function so Insurance runs the same step.
+  // who: the step's name for the practice guard ("New patient 2", "Insurance 1").
+  // p: { inquiry, episode, contractId, member, eff, group, auth, verified, result, person }
+  //   verified: the DATE VERIFIED as it stands in the VOB, or '' when there is none. With a date the payer is
+  //             saved as Verified with `result` as its status note. With none it is saved as NOT verified.
+  //   person:   Insurance only: { name, dob } from the VOB. LightningStep copies the patient's own name and date
+  //             of birth into the insured boxes when "Self" is picked. They must agree with the VOB, or it stops
+  //             before anything is clicked.
+  // hold: when given, hold.pressed turns true once a LightningStep button has really been clicked (the priority
+  //       pop-up's OK, or Save). From then on the caller must look at the chart before it says anything.
+  // PAYER_FIELDS is what practice mode writes down: the fields the lines below set.
+  var PAYER_FIELDS = ['#insreltoclient', '#fundingsrc', '#mccontract_id', '#planpriority', '#policyhomestate', '#memberidnumber', '#dateeffective', '#groupnumber', '#contractyn', '#eligibleyn', '#preauthyn', '#groupnumreq', '#labyn', '#otherpayoryn', '#vstatus', 'isverified', '#verifyresult'];
+  async function payerStep(who, p, hold) {
+    var fr = await frame('/payor/create/' + p.inquiry + '/' + p.episode, who + ': open the New Payer page and save the insurance', PAYER_FIELDS);
+    try {
+      var w = fr.contentWindow; await idle(w);
+      var $ = w.jQuery;
+      var frm = [].find.call(w.document.forms, function (x) { return /\/payor$/.test(x.getAttribute('action') || ''); });
+      if (!frm) throw new Error('No payer form');
+      $('#collapseOne,#collapseThree,#bvf').collapse('show');
+      setv(w, '#insreltoclient', 'Self', frm); for (var k4 = 0; k4 < 25 && !$('#insfname').val(); k4++) await sleep(300);
+      if (p.person) {
+        // TODO(live): `insdob` is known to be filled (New patient checks that it is not empty), but how its date
+        // is written (YYYY-MM-DD or MM/DD/YYYY) was not seen, and neither was the last name box (taken to be
+        // `inslname`). A date in another shape, or no `inslname`, means "can't compare", not "different person".
+        // On a demo chart, run Insurance with a VOB whose DOB is one day off: it must stop here in red.
+        var pf0 = new FormData(frm), g0 = function (k0) { return String(pf0.get(k0) || '').trim(); };
+        var same = samePerson(p.person, { name: g0('inslname') ? g0('insfname') + ' ' + g0('inslname') : '', dob: g0('insdob') });
+        if (same.name === false || same.dob === false) { var other = new Error('This VOB is for a different person.'); other.otherPerson = true; throw other; }
+      }
+      setv(w, '#fundingsrc', 'Insurance', frm); await sleep(900);
+      setv(w, '#mccontract_id', p.contractId, frm); for (var k5 = 0; k5 < 30 && !($('#payorname').val() && $.active === 0); k5++) await sleep(300); await sleep(600);
+      setv(w, '#planpriority', '1', frm); await sleep(500);
+      // Seen live (night of 5 to 6 Dec 2026, a chart that already had a Primary payer): the pop-up described above
+      // popupNo() shows, and OK is the right answer. When the new Primary is then saved, LightningStep itself
+      // moves the old Primary to Secondary (stored afterwards: priority 2). prioOk() clicks OK when that pop-up
+      // is open. It can show late, so it is waited for here and looked for again while the save is awaited.
+      var prioOk = function () { var sw = w.document.querySelector('.swal2-popup'); if (sw && getComputedStyle(sw).display !== 'none' && /priority already exists/i.test(sw.textContent || '')) { var cf = sw.querySelector('.swal2-confirm'); if (cf) { press(cf, who + ': confirm the priority pop-up', frm); if (hold) hold.pressed = true; return true; } } return false; };
+      for (var k8 = 0; k8 < 24; k8++) { await sleep(300); if (prioOk()) { await sleep(700); break; } if (k8 > 7 && $.active === 0 && !w.document.querySelector('.swal2-popup')) break; }
+      setv(w, '#policyhomestate', 'AR', frm);
+      $('#memberidnumber').val(p.member).trigger('input').trigger('change').trigger('blur');
+      setv(w, '#dateeffective', p.eff, frm);
+      if (p.group && frm.querySelector('#groupnumber')) $(frm).find('#groupnumber').val(p.group).trigger('change');
+      var o = function (n, val) { var el = frm.querySelector('#' + n); if (el) $(el).val(val).trigger('change'); };
+      o('contractyn', 'Yes'); o('eligibleyn', 'Yes'); o('preauthyn', p.auth); o('groupnumreq', p.group ? 'Yes' : 'No'); o('labyn', 'Yes'); o('otherpayoryn', 'No');
+      var iv = frm.querySelector('[name=isverified][type=checkbox]');
+      if (p.verified) {
+        $(frm.querySelector('select#vstatus')).val('Verified').trigger('change');
+        if (iv && !iv.checked) iv.click();
+        setv(w, '#verifyresult', p.result, frm);
+      } else {
+        // Not verified (0.2.0): the "verified" box is left unticked and no status note is written. The status
+        // pick-list is set to "Pending" when it has that choice.
+        // TODO(live): the unverified path was not run live. On a demo chart, save a payer from a VOB with no
+        // DATE VERIFIED line and open it: Verified must be unticked, and note what Status reads (the pick-list
+        // is taken to offer "Pending"). Chart check must then show "is not marked Verified" in red.
+        var vs = frm.querySelector('select#vstatus');
+        var pend = vs ? [].filter.call(vs.options, function (x) { return /^pending$/i.test(String(x.value).trim()) || /^pending$/i.test(String(x.text).trim()); })[0] : null;
+        if (pend) $(vs).val(pend.value).trigger('change');
+      }
+      var sober = frm.querySelector('[name=issoberliving]'); if (sober && sober.checked) sober.click();
+      await sleep(600);
+      var pfd = new FormData(frm), pg = function (k6) { return (pfd.get(k6) || '').trim(); };
+      var pbad = [];
+      if (pg('mccontract_id') !== p.contractId) pbad.push('contract'); if (pg('planpriority') !== '1') pbad.push('priority');
+      if (pg('memberidnumber') !== p.member) pbad.push('member id'); if (pg('insreltoclient') !== 'Self') pbad.push('relationship');
+      if (!pg('insdob')) pbad.push('insured date of birth'); if (pfd.has('issoberliving')) pbad.push('sober living');
+      if (!p.verified && iv && iv.checked) pbad.push('verified box is ticked');
+      if (pbad.length) throw new Error('Payer form check failed: ' + pbad.join(', '));
+      var payList = async function () { var ph = await (await chotFetch('/inquiry/show/' + p.inquiry + '?section=payors', { credentials: 'same-origin' })).text(); return (ph.match(/\/payor\/(\d+)\/edit/g) || []).map(function (x) { return x.match(/\d+/)[0]; }); };
+      var p0 = await payList();
+      press(frm.querySelector('.SavePayor'), who + ': save the insurance', frm);
+      if (hold) hold.pressed = true;
+      var newPayer = null;
+      for (var k7 = 0; k7 < 60 && !newPayer; k7++) { await sleep(700); prioOk(); popupNo(w); var p1 = await payList(); newPayer = p1.filter(function (x) { return p0.indexOf(x) < 0; })[0] || null; }
+      if (!newPayer) throw new Error('The insurance didn\'t save. Check the Payers tab before trying again.');
+      return newPayer;
+    } finally { try { fr.remove(); } catch (x) {} }
+  }
+
   async function run() {
-    var D = state.data, g = function (id) { return ($id(id).value || '').trim(); };
+    var D = state.data, op = !!D.op, g = function (id) { return ($id(id).value || '').trim(); };
     var f = {
       first: tc(g('chot-npf-first')), last: tc(g('chot-npf-last')), dob: g('chot-npf-dob'), gender: g('chot-npf-gender'), phone: g('chot-npf-phone').replace(/\D/g, ''),
       street: g('chot-npf-street'), city: g('chot-npf-city'), state: g('chot-npf-state').toUpperCase(), zip: g('chot-npf-zip'),
-      member: g('chot-npf-member').replace(/[\s-]/g, '').toUpperCase(), group: g('chot-npf-group'), eff: g('chot-npf-eff'), auth: g('chot-npf-auth'), prog: g('chot-npf-prog'),
+      member: g('chot-npf-member').replace(/[\s-]/g, '').toUpperCase(), group: g('chot-npf-group'), eff: g('chot-npf-eff'), auth: g('chot-npf-auth'), prog: op ? 'OP' : g('chot-npf-prog'),
       adate: g('chot-npf-adate'), atime: g('chot-npf-atime'), allergy: g('chot-npf-allergy'), ref: g('chot-npf-ref'), screen: g('chot-npf-screen'),
       ecname: g('chot-npf-ecname'), ecrel: g('chot-npf-ecrel'), ecphone: g('chot-npf-ecphone').replace(/\D/g, '')
     };
+    // Outpatient with no insurance read from a VOB: the contract is the one picked on the review screen.
+    if (D.pickIns) {
+      var picked = CONTRACTS.filter(function (x) { return x[0] === g('chot-npf-ins'); })[0];
+      if (!picked) { $id('chot-np-m').innerHTML = '<span style="color:#b91c1c">Pick the insurance. If it is not in the list, ask Mendy.</span>'; return; }
+      D.contract = { id: picked[0], name: picked[1], program: '', flags: [] };
+    }
     var miss = [];
     ['first', 'last', 'dob', 'gender', 'member', 'eff', 'adate', 'atime'].forEach(function (k) { if (!f[k]) miss.push(k); });
     var plain = { first: 'first name', last: 'last name', dob: 'date of birth', gender: 'gender', member: 'member ID', eff: 'effective date', adate: 'admission date', atime: 'admission time' };
     if (miss.length) { $id('chot-np-m').innerHTML = '<span style="color:#b91c1c">Fill in: ' + miss.map(function (k) { return plain[k] || k; }).join(', ') + '</span>'; return; }
     var demo = /^demo$/i.test(f.first);
-    var sub = PROGRAMS[f.prog];
+    // Outpatient goes to LightningStep's OP program (subprogram 3). PHP and IOP as before.
+    var sub = op ? OP_SUB : PROGRAMS[f.prog], progName = op ? OP_LABEL : f.prog;
+    // LightningStep's own name for program `sub` must look like Outpatient before anything is saved under it.
+    var looksOp = function (t) { return /(^|[^A-Za-z])OP([^A-Za-z]|$)|out[\s-]*patient/i.test(String(t || '')); };
     if (!sub) { $id('chot-np-m').innerHTML = '<span style="color:#b91c1c">Pick IOP or PHP. For any other program, ask Mendy.</span>'; return; }
     var daysBack = (new Date(CT().date) - new Date(f.adate)) / 864e5;
     if (daysBack < 0 || daysBack > 14) { $id('chot-np-m').innerHTML = '<span style="color:#b91c1c">The admission date must be today or within the last 14 days.</span>'; return; }
     state.running = true;
-    var steps = ['Inquiry with name, date of birth, gender, phone and address', 'Insurance (' + D.contract.name + ')', 'Admission to ' + f.prog, 'Allergies'];
+    var steps = ['Inquiry with name, date of birth, gender, phone and address', 'Insurance (' + D.contract.name + ')', 'Admission to ' + progName, 'Allergies'];
     if (f.ecname) steps.push('Emergency contact');
     steps.push('Check that the chart opens');
     // The allergy list, worked out here so the last screen can show it (same rule as step 4 uses).
@@ -1288,7 +1578,8 @@ var NP = (function () {
     var made = {};
     box('<p style="margin:6px 0">' + (practiceOn() ? 'Practice run. Nothing is being saved.' : 'Saving. Don\'t close this box or leave the page.') + '</p><ol id="chot-np-s" style="margin:8px 0 8px 18px;padding:0;line-height:1.8">' + steps.map(function (s, i) { return '<li id="chot-np-s' + i + '">' + esc(s) + ' <span></span></li>'; }).join('') + '</ol><div id="chot-np-m" style="margin:10px 0"></div>');
     var mark = function (i, ok, note) { var li = $id('chot-np-s' + i); if (!li) return; li.style.color = ok === true ? '#166534' : ok === false ? '#b91c1c' : '#111'; li.querySelector('span').textContent = ok === true ? '✓ ' + (note || '') : ok === false ? '✗ ' + (note || '') : '… ' + (note || ''); };
-    var note = 'Entered with ' + TOOL + ' from the Teams VOB' + (D.v.verified ? ' (verified ' + D.v.verified + ')' : '') + ' and the prescreen' + (f.screen ? ' by ' + f.screen : '') + '. Referral: ' + (f.ref || 'not given') + '.' + (D.contract.flags.length ? ' ' + D.contract.flags.join(' ') : '');
+    var note = 'Entered with ' + TOOL + (D.blank ? ' with no VOB message yet' : ' from the Teams VOB' + (D.v.verified ? ' (verified ' + D.v.verified + ')' : '')) +
+      (op ? '. Outpatient: no prescreen' + (f.screen ? ', entered by ' + f.screen : '') : ' and the prescreen' + (f.screen ? ' by ' + f.screen : '')) + '. Referral: ' + (f.ref || 'not given') + '.' + (D.contract.flags.length ? ' ' + D.contract.flags.join(' ') : '');
     var i = 0, fr;
     try {
       // 1. inquiry
@@ -1304,7 +1595,7 @@ var NP = (function () {
       var w = fr.contentWindow; await idle(w);
       var sc = (f.screen || 'CrossHope Staff').split(/\s+/);
       setv(w, '#callerfname', tc(sc[0])); setv(w, '#callerlname', tc(sc.slice(1).join(' ') || 'Staff'));
-      setv(w, '#reltoclient', 'Other'); await sleep(300); setv(w, '#reltoclientother', 'CrossHope staff (prescreen)');
+      setv(w, '#reltoclient', 'Other'); await sleep(300); setv(w, '#reltoclientother', op ? 'CrossHope staff (outpatient intake)' : 'CrossHope staff (prescreen)');
       setv(w, '#staffreferral_id', STAFF[(sc[0] || '').toLowerCase()] || '0');
       setv(w, '#fname', f.first); setv(w, '#lname', f.last); setv(w, '#dob', f.dob);
       setv(w, '#gender_id', f.gender === 'F' ? '93' : '92'); setv(w, '#legal_sex', f.gender);
@@ -1312,6 +1603,14 @@ var NP = (function () {
       if (f.street) { setv(w, '#address', f.street); setv(w, '#city', f.city); setv(w, '#usstate', f.state || 'AR'); setv(w, '#zip', f.zip); }
       setv(w, '#location_id', '21'); await sleep(1200);
       for (var k = 0; k < 30 && !w.document.querySelector('#potentialpgm_id option[value="' + sub + '"]'); k++) await sleep(300);
+      if (op) {
+        // Run live (night of 5 to 6 Dec 2026, a Demo patient): this check passed on /ice/create, so the choice
+        // with value 3 in "Potential program" (#potentialpgm_id) reads OP or Outpatient there, and the inquiry
+        // was saved with it. If that choice ever reads anything else this stops, and nothing is saved under a
+        // wrong program.
+        var opOpt = w.document.querySelector('#potentialpgm_id option[value="' + sub + '"]');
+        if (!opOpt || !looksOp(opOpt.textContent)) throw new Error('The New Inquiry page does not offer Outpatient (OP) as program ' + sub + (opOpt ? ' (it reads "' + opOpt.textContent.replace(/\s+/g, ' ').trim().slice(0, 40) + '")' : '') + '. Tell Mendy.');
+      }
       setv(w, '#potentialpgm_id', sub); setv(w, '#projdtadmission', f.adate); setv(w, '#additionalnote', note);
       await sleep(2000); await idle(w);
       var fd = new FormData(w.document.querySelector('#frmice'));
@@ -1334,42 +1633,9 @@ var NP = (function () {
 
       // 2. payer
       mark(i, null, 'working');
-      fr = await frame('/payor/create/' + made.inquiry + '/' + made.episode);
-      w = fr.contentWindow; await idle(w);
-      var $ = w.jQuery;
-      var frm = [].find.call(w.document.forms, function (x) { return /\/payor$/.test(x.getAttribute('action') || ''); });
-      if (!frm) throw new Error('No payer form');
-      $('#collapseOne,#collapseThree,#bvf').collapse('show');
-      setv(w, '#insreltoclient', 'Self', frm); for (var k4 = 0; k4 < 25 && !$('#insfname').val(); k4++) await sleep(300);
-      setv(w, '#fundingsrc', 'Insurance', frm); await sleep(900);
-      setv(w, '#mccontract_id', D.contract.id, frm); for (var k5 = 0; k5 < 30 && !($('#payorname').val() && $.active === 0); k5++) await sleep(300); await sleep(600);
-      setv(w, '#planpriority', '1', frm); await sleep(500);
-      var sw = w.document.querySelector('.swal2-popup'); if (sw && getComputedStyle(sw).display !== 'none') { var cf = sw.querySelector('.swal2-confirm'); if (cf) press(cf, 'New patient 2: confirm the priority pop-up', frm); }
-      setv(w, '#policyhomestate', 'AR', frm);
-      $('#memberidnumber').val(f.member).trigger('input').trigger('change').trigger('blur');
-      setv(w, '#dateeffective', f.eff, frm);
-      if (f.group && frm.querySelector('#groupnumber')) $(frm).find('#groupnumber').val(f.group).trigger('change');
-      var o = function (n, val) { var el = frm.querySelector('#' + n); if (el) $(el).val(val).trigger('change'); };
-      o('contractyn', 'Yes'); o('eligibleyn', 'Yes'); o('preauthyn', f.auth); o('groupnumreq', f.group ? 'Yes' : 'No'); o('labyn', 'Yes'); o('otherpayoryn', 'No');
-      $(frm.querySelector('select#vstatus')).val('Verified').trigger('change');
-      var iv = frm.querySelector('[name=isverified][type=checkbox]'); if (iv && !iv.checked) iv.click();
-      setv(w, '#verifyresult', 'Teams VOB' + (D.v.verified ? ' verified ' + D.v.verified : '') + (D.v.rep ? ' by ' + D.v.rep : '') + (D.v.callRef ? ', call ref ' + D.v.callRef : '') + '. Entered with ' + TOOL + '.', frm);
-      var sober = frm.querySelector('[name=issoberliving]'); if (sober && sober.checked) sober.click();
-      await sleep(600);
-      var pfd = new FormData(frm), pg = function (k6) { return (pfd.get(k6) || '').trim(); };
-      var pbad = [];
-      if (pg('mccontract_id') !== D.contract.id) pbad.push('contract'); if (pg('planpriority') !== '1') pbad.push('priority');
-      if (pg('memberidnumber') !== f.member) pbad.push('member id'); if (pg('insreltoclient') !== 'Self') pbad.push('relationship');
-      if (!pg('insdob')) pbad.push('insured date of birth'); if (pfd.has('issoberliving')) pbad.push('sober living');
-      if (pbad.length) throw new Error('Payer form check failed: ' + pbad.join(', '));
-      var payList = async function () { var ph = await (await chotFetch('/inquiry/show/' + made.inquiry + '?section=payors', { credentials: 'same-origin' })).text(); return (ph.match(/\/payor\/(\d+)\/edit/g) || []).map(function (x) { return x.match(/\d+/)[0]; }); };
-      var p0 = await payList();
-      press(frm.querySelector('.SavePayor'), 'New patient 2: save the insurance', frm);
-      var newPayer = null;
-      for (var k7 = 0; k7 < 60 && !newPayer; k7++) { await sleep(700); popupNo(w); var p1 = await payList(); newPayer = p1.filter(function (x) { return p0.indexOf(x) < 0; })[0] || null; }
-      if (!newPayer) throw new Error('The insurance didn\'t save. Check the Payers tab before trying again.');
-      made.payer = newPayer;
-      fr.remove(); mark(i, true, 'payer ' + newPayer); i++;
+      made.payer = await payerStep('New patient 2', { inquiry: made.inquiry, episode: made.episode, contractId: D.contract.id, member: f.member, eff: f.eff, group: f.group, auth: f.auth, verified: D.v.verified || '',
+        result: 'Teams VOB' + (D.v.verified ? ' verified ' + D.v.verified : '') + (D.v.rep ? ' by ' + D.v.rep : '') + (D.v.callRef ? ', call ref ' + D.v.callRef : '') + '. Entered with ' + TOOL + '.' });
+      mark(i, true, 'payer ' + made.payer); i++;
 
       // 3. admission
       mark(i, null, 'working');
@@ -1379,6 +1645,10 @@ var NP = (function () {
       if (!af) { var bodyTxt = w.document.body.innerText.slice(0, 200); throw new Error('Admission page didn\'t open: ' + bodyTxt); }
       var subSel = af.querySelector('[name=subprogram_id]');
       if (!subSel || subSel.value !== sub) throw new Error('The admission page shows a different program (' + (subSel ? subSel.value : 'none') + '). Nothing was admitted.');
+      // Run live (night of 5 to 6 Dec 2026, a Demo patient, then the test-only resume copy): on
+      // /admission/create/<inquiry> the program box ([name=subprogram_id]) held 3 and this check passed. The
+      // admission was saved, and the stored row reads program "OP", subprogram_id 3, isoutpatient 1.
+      if (op && subSel.options && subSel.selectedIndex > -1 && !looksOp(subSel.options[subSel.selectedIndex].text)) throw new Error('The admission page shows program ' + sub + ' as "' + String(subSel.options[subSel.selectedIndex].text).replace(/\s+/g, ' ').trim().slice(0, 40) + '", not Outpatient (OP). Nothing was admitted. Tell Mendy.');
       if (demo) throw new Error('Test patient: stopped before the admission. Ask Mendy to admit test patients.');
       var dEl = af.querySelector('[name=dateadmission]'), tEl = af.querySelector('[name=timeadmission]');
       if (dEl) w.jQuery(dEl).val(f.adate).trigger('change');
@@ -1417,7 +1687,7 @@ var NP = (function () {
         else {
           $('#mdl_allergy_add_allergytype').val('Medication').trigger('change'); await sleep(300);
           $('#mdl_allergy_add_substance').val(items[a]).trigger('input').trigger('change');
-          $('#mdl_allergy_add_reaction').val('Unknown (from prescreen)').trigger('input').trigger('change');
+          $('#mdl_allergy_add_reaction').val(op ? 'Unknown (from intake)' : 'Unknown (from prescreen)').trigger('input').trigger('change');
           $('#mdl_allergy_add_howaddress').val('Ask the patient at intake').trigger('input').trigger('change');
         }
         await sleep(300);
@@ -1454,6 +1724,7 @@ var NP = (function () {
       state.running = false;
       sessionStorage.setItem('chot-np-last', JSON.stringify(made));
       $id('chot-np-m').innerHTML = summary(f, D, items, made, false);
+      wireCopy($id('chot-np-copy'), $id('chot-np-msg'));
     } catch (e) {
       state.running = false;
       try { if (fr) fr.remove(); } catch (x) {}
@@ -1469,26 +1740,33 @@ var NP = (function () {
     }
   }
 
-  // The last screen. Real run: what was saved. Practice run: what a real run would save.
+  // The last screen. Real run: what was saved, and the message for the VOB chat. Practice run: what a real run would save.
   function summary(f, D, items, made, practice) {
     var short = f.first + ' ' + f.last.slice(0, 1).toUpperCase() + '.';
+    var prog = D.op ? OP_LABEL : f.prog, verified = D.v.verified || '';
     var lines = [
       'The inquiry: name, date of birth, gender, phone and address',
-      'Insurance: ' + D.contract.name + ', marked Primary and Verified',
-      'Admission to ' + f.prog + ' on ' + usDate(f.adate) + ' at ' + t12(f.atime),
+      'Insurance: ' + D.contract.name + (verified ? ', marked Primary and Verified' : ', marked Primary and NOT verified'),
+      'Admission to ' + prog + ' on ' + usDate(f.adate) + ' at ' + t12(f.atime),
       'Allergies: ' + items.join(', ')
     ];
     if (f.ecname) lines.push('Emergency contact: ' + f.ecname + (f.ecrel ? ' (' + f.ecrel + ')' : ''));
     var list = '<ul style="margin:6px 0 6px 18px;padding:0">' + lines.map(function (x) { return '<li>' + esc(x) + '</li>'; }).join('') + '</ul>';
-    var later = f.ecname ? '' : '<div style="margin-top:4px">No emergency contact was given. Add one on the chart when you have it.</div>';
-    var tell = '<div style="margin-top:8px"><b>Tell the clinical team:</b> ' + esc(short) + ' is admitted to ' + esc(f.prog) + ' and needs a primary diagnosis and the assessment.</div>';
+    var later = (f.ecname ? '' : '<div style="margin-top:4px">No emergency contact was given. Add one on the chart when you have it.</div>') +
+      (verified ? '' : '<div style="margin-top:4px">The insurance is not verified yet. When the VOB is done, open the insurance on the chart and mark it Verified.</div>');
+    var tell = '<div style="margin-top:8px"><b>Tell the clinical team:</b> ' + esc(short) + ' is admitted to ' + esc(prog) + ' and needs a primary diagnosis and the assessment.</div>';
     if (practice) return '<div style="background:#fffbeb;border:2px solid #d97706;border-radius:8px;padding:12px"><b>Practice run finished. Nothing was saved.</b><br>A real run saves these, in this order:' + list + later +
-      '<div style="margin-top:8px">Then it ends like this:</div>' + tell + '</div>';
-    return '<div style="background:#f0fdf4;border:2px solid #166534;border-radius:8px;padding:12px"><b>Done. ' + esc(f.first + ' ' + f.last) + ' is admitted to ' + esc(f.prog) + '.</b><br>Saved:' + list + later + tell +
-      '<div style="margin-top:8px"><a href="/client/index/' + made.client + '">Open the chart</a>, then click <b>Chart check</b> to see what is still missing.</div></div>';
+      '<div style="margin-top:8px">Then it ends like this:</div>' + tell + '<div style="margin-top:8px">A real run also gives you a message to paste in the VOB chat in Teams.</div></div>';
+    // The message for the VOB chat (0.2.0). It holds what she just typed or pasted, for her to copy. It is not stored.
+    var msg = chatMessage('added', { name: f.first + ' ' + f.last, dob: f.dob, insurance: D.contract.name, contractId: D.contract.id, member: f.member, group: f.group, eff: f.eff, verified: verified, program: prog, adate: f.adate, atime: f.atime });
+    return '<div style="background:#f0fdf4;border:2px solid #166534;border-radius:8px;padding:12px"><b>Done. ' + esc(f.first + ' ' + f.last) + ' is admitted to ' + esc(prog) + '.</b><br>Saved:' + list + later + tell +
+      '<div style="margin-top:8px"><a href="/client/index/' + made.client + '">Open the chart</a>, then click <b>Chart check</b> to see what is still missing.</div>' +
+      '<div style="margin-top:10px;padding-top:8px;border-top:1px solid #86efac"><b>Message for the VOB chat</b> <button type="button" id="chot-np-copy" style="margin-left:8px;padding:4px 14px;border-radius:6px;border:0;background:#0f766e;color:#fff;font-weight:600;cursor:pointer">Copy</button>' +
+      '<textarea id="chot-np-msg" readonly rows="10" style="display:block;width:100%;box-sizing:border-box;margin-top:6px;font:13px ui-monospace,Consolas,monospace;border:1px solid #bbb;border-radius:6px;padding:6px;background:#fff;color:#111">' + esc(msg) + '</textarea>' +
+      '<div style="color:#555;font-size:13px;margin-top:4px">Click Copy, then paste it in the VOB chat in Teams.</div></div></div>';
   }
 
-  return { openWizard: openWizard, frame: frame, idle: idle, busy: function () { return !!(state && state.running); } };
+  return { openWizard: openWizard, frame: frame, idle: idle, payerStep: payerStep, busy: function () { return !!(state && state.running); } };
 })();
 
 
@@ -1754,6 +2032,10 @@ var CK = (function () {
     if (!row) return { admitted: false };
     ctx.clientId = ctx.clientId || String(row.client_id || '');
     ctx.inquiryId = ctx.inquiryId || String(row.inquiry_id || '');
+    // For the Insurance button only (0.2.0): the census row's own name ("last|first") and, when the row has
+    // one, its date of birth. Kept on ctx, never put in a Chart check row.
+    ctx.censusName = String(row.lnamefname || '');
+    ctx.censusDob = strip(row.dob || row.dateofbirth || row.birthdate || '');
     // `payor` is the payer name on the census row. The rules use it only when the chart's own payer table
     // could not be read (see evaluateChart).
     var out = { admitted: true, program: strip(row.pgmname), since: strip(row.datepgmadmission), location: strip(row.location), payerName: strip(row.payor) };
@@ -1806,6 +2088,13 @@ var CK = (function () {
       return { name: r.name, primary: r.primary, verified: v && typeof v.verified === 'boolean' ? v.verified : r.listVerified, hasMemberId: v ? v.hasMemberId : null };
     });
     return { count: rows.length, censusPayerName: censusName, list: list };
+  }
+  // readPayerRows (0.2.0, for the Insurance button): every row of the chart's payer table, active or not, as
+  // parsePayerRows() gives them: { id, type, name, priority, primary, active, listVerified }. null when the
+  // table could not be read. A fresh ctx reads the chart page afresh.
+  async function readPayerRows(ctx) {
+    var html = await chartPage(ctx);
+    return html ? parsePayerRows(html) : null;
   }
   // The fallback: the Payers list on the inquiry page, the same read New patient uses to see that a payer
   // saved. It only gives how many payers there are (list: null), so Primary, Verified and the member ID show
@@ -1947,7 +2236,311 @@ var CK = (function () {
     run();
   }
 
-  return { open: open, gather: gather, readAdmission: readAdmission, readPayers: readPayers, readContacts: readContacts, readAllergies: readAllergies, readDiagnosis: readDiagnosis, readConsents: readConsents, readAppointments: readAppointments };
+  return { open: open, gather: gather, readAdmission: readAdmission, readPayers: readPayers, readPayerRows: readPayerRows, readContacts: readContacts, readAllergies: readAllergies, readDiagnosis: readDiagnosis, readConsents: readConsents, readAppointments: readAppointments };
+})();
+
+// ---------- Insurance changed (0.2.0) ----------
+// For an admitted patient whose insurance changed. She pastes the newest VOB message from the VOB chat in Teams,
+// checks one screen, and the tool (a) adds the new insurance as Primary with New patient's own payer step,
+// (b) when the old one ended, gives it its last day and makes it not active on its edit page, then (c) reads the
+// chart's payer table again. That last read decides what the box says, the way the admissions list does for
+// Discharge. It ends with a message for the VOB chat.
+// Run live on a demo chart (night of 5 to 6 Dec 2026): steps (a), (b) and (c) with the old insurance ended.
+// Seen live (6 Dec 2026): the payer edit page /payor/<id>/edit has planpriority (1 = Primary, 2 = Secondary),
+// dateeffective, dateterm, isactive, updateverified, verifyresult, iseie and eiereason, and its Save is
+// button#saveButton. The fields sit in collapsed panels, so they are set with jQuery val() and change, never by
+// typing into the page.
+var INS = (function () {
+  var $id = function (id) { return document.getElementById(id); };
+  var sleep = function (ms) { return new Promise(function (r) { setTimeout(r, ms); }); };
+  var esc = function (s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); };
+  var strip = DCH.strip;
+  var btnCss = 'padding:9px 16px;border-radius:8px;border:0;background:#0e7490;color:#fff;font-weight:600;cursor:pointer;font-size:15px';
+  var RED = 'background:#fef2f2;border:2px solid #b91c1c;border-radius:8px;padding:10px;margin:8px 0;color:#111';
+  var AMBER = 'background:#fffbeb;border:2px solid #d97706;border-radius:8px;padding:10px;margin:8px 0;color:#111';
+  var GREEN = 'background:#f0fdf4;border:2px solid #166534;border-radius:8px;padding:12px;color:#111';
+  var state = { running: false };
+  // An error whose words are meant for the screen.
+  var plain = function (msg) { var e = new Error(msg); e.plain = true; return e; };
+
+  function box(html) {
+    var b = $id('chot-ins');
+    if (!b) {
+      b = document.createElement('div'); b.id = 'chot-ins';
+      b.style.cssText = 'position:fixed;top:40px;left:50%;transform:translateX(-50%);z-index:2147483647;background:#fff;border:3px solid #0e7490;border-radius:12px;padding:16px;width:min(720px,96vw);max-height:88vh;overflow:auto;font:15px system-ui,"Segoe UI",sans-serif;color:#111;box-shadow:0 8px 30px rgba(0,0,0,.3)';
+      document.body.appendChild(b);
+    }
+    b.innerHTML = '<div style="display:flex;justify-content:space-between;align-items:center"><b style="font-size:18px">Insurance changed</b><button type="button" id="chot-ins-x" style="font-size:22px;border:0;background:none;cursor:pointer" title="Close">&times;</button></div>' + html;
+    $id('chot-ins-x').onclick = function () { if (state.running) { alert('Still working. Please wait until it finishes.'); return; } b.remove(); };
+    return b;
+  }
+
+  // The insurance rows as a small table: name, priority, active, verified. "Verified" is the yes or no from the
+  // chart's payer table. The status note in that cell, the policy number and the member ID are never read.
+  function rowsHtml(rows) {
+    if (!rows.length) return '<p style="margin:4px 0;color:#555">No insurance is on this chart yet.</p>';
+    var yn = function (x) { return x === true ? 'Yes' : x === false ? 'No' : '?'; };
+    return '<table data-rows="1" style="border-collapse:collapse;font-size:14px;width:100%"><tr>' +
+      ['Insurance', 'Priority', 'Active', 'Verified'].map(function (h) { return '<th style="text-align:left;padding:4px 10px 4px 0;color:#555;font-weight:600">' + h + '</th>'; }).join('') + '</tr>' +
+      rows.map(function (r) { return '<tr>' + [r.name || '(no name)', r.priority || '?', yn(r.active), yn(r.listVerified)].map(function (c) { return '<td style="padding:4px 10px 4px 0;border-top:1px solid #e5e7eb">' + esc(c) + '</td>'; }).join('') + '</tr>'; }).join('') + '</table>';
+  }
+
+  // Who is this chart, and what insurance is on it now. Reads only: the census and the admissions list (the two
+  // reads Chart check starts with), then the payer table on the chart page.
+  // TODO(live): the census row is known to carry the name (lnamefname). Whether it also carries the date of
+  // birth, and under which name, was not seen: `dob`, `dateofbirth` and `birthdate` are tried (in readAdmission).
+  // Look at one row of the POST /home/census answer. With no date there, the first screen compares the name
+  // only, and the date of birth is compared one step later, on the New Payer page, before anything is clicked.
+  async function load() {
+    var ctx = { clientId: (location.pathname.match(/\/client\/index\/(\d+)/) || [])[1] || '', inquiryId: (location.pathname.match(/\/inquiry\/show\/(\d+)/) || [])[1] || '' };
+    var adm = await CK.readAdmission(ctx);
+    if (!adm || adm.unknown) throw plain('The census could not be read. Make sure you are signed in to LightningStep, then click Insurance again.');
+    if (!adm.admitted || !ctx.clientId || !ctx.inquiryId) throw plain('This patient is not on today\'s census. The Insurance button is for an admitted patient. For anyone else, ask Mendy.');
+    var rows = await CK.readPayerRows(ctx);
+    if (!rows || rows.some(function (r) { return r.active === null; })) throw plain('The insurance list on this chart could not be read. Nothing was changed. Tell Mendy.');
+    var nm = String(ctx.censusName || '').split('|');
+    var asTyped = function (x) { x = strip(x); return /[a-z]/.test(x) && /[A-Z]/.test(x) ? x : tc(x); };
+    var first = asTyped(nm[1]), last = asTyped(nm[0]);
+    if (!last) throw plain('The name on the census could not be read, so a VOB can\'t be matched to this chart. Nothing was changed. Tell Mendy.');
+    return { ctx: ctx, adm: adm, rows: rows, name: (first + ' ' + last).trim(), dob: ctx.censusDob || '', program: isOutpatient(adm.program) ? OP_LABEL : adm.program };
+  }
+
+  async function open() {
+    if (state.running) { alert('Still working. Please wait until it finishes.'); return; }
+    box('<p style="margin:8px 0">Reading the chart...</p>');
+    var P;
+    try { P = await load(); }
+    catch (e) { if ($id('chot-ins')) box('<p style="margin:8px 0;color:#b91c1c">' + esc(e && e.plain ? e.message : 'The chart could not be read. Make sure you are signed in to LightningStep, then click Insurance again.') + '</p>'); return; }
+    if ($id('chot-ins') && !state.running) first(P);
+  }
+
+  // Screen 1: what is on the chart now, and the box for the VOB.
+  function first(P) {
+    box('<p style="margin:6px 0">' + esc(P.name) + ' is in <b>' + esc(P.program) + '</b>.</p>' +
+      '<p style="margin:10px 0 4px"><b>Insurance on the chart now</b></p>' + rowsHtml(P.rows) +
+      '<p style="margin:12px 0 6px">1. Paste the newest VOB message from the VOB chat in Teams.</p>' +
+      '<textarea id="chot-ins-v" rows="6" style="width:100%;box-sizing:border-box;border:2px solid #a5f3fc;border-radius:8px;padding:8px" placeholder="Paste the VOB here (Ctrl+V)"></textarea>' +
+      '<div id="chot-ins-m" style="margin:10px 0;color:#555;font-size:14px">The VOB must be for this patient. Nothing is saved until you have checked the next screen.</div>' +
+      '<button type="button" id="chot-ins-go" style="' + btnCss + '">Check and review</button>');
+    $id('chot-ins-go').onclick = function () { check(P); };
+  }
+
+  // "Check and review": the VOB must be for the person on this chart (samePerson, New patient's own compare).
+  function check(P) {
+    var raw = $id('chot-ins-v').value, v = parseVob(raw), m = $id('chot-ins-m');
+    if (!v.name || !v.dob) { m.innerHTML = '<span style="color:#b91c1c">The VOB paste needs at least NAME and DOB lines. Copy the whole VOB message from Teams.</span>'; return; }
+    var same = samePerson(v, { name: P.name, dob: P.dob });
+    if (same.name !== true || same.dob === false) {
+      m.innerHTML = '<div style="' + RED + '"><b>This VOB is for a different person.</b> ' + (same.name !== true ? 'The VOB is for ' + esc(v.name) + '. This chart is ' + esc(P.name) + '.' : 'The date of birth in the VOB is not the one on this chart.') + ' Nothing was saved.</div>';
+      return;
+    }
+    review(P, v, pickContract(v, false), raw, same.dob === true);
+  }
+
+  // Screen 2: the review. Nothing is saved until Save is clicked here.
+  function review(P, v, c, raw, dobSeen) {
+    var prims = P.rows.filter(function (r) { return r.active === true && r.primary; });
+    var old = prims[0] || null;
+    var stop = c.stop || (prims.length > 1 ? 'Two insurances on this chart are marked Primary. Ask Mendy to fix that first.' : '');
+    var warn = [];
+    if (/yes/i.test(v.authReq)) warn.push('The VOB says authorization is required. Get it before services.');
+    c.flags.forEach(function (x) { warn.push(x.replace('the payer and program change (PHP)', 'the payer changes')); });
+    if (!v.verified) warn.push('The VOB has no DATE VERIFIED line with a date. Fill in the verified date below, or leave it empty and the insurance is saved as NOT verified.');
+    if (old && c.name && strip(old.name).toLowerCase() === c.name.toLowerCase()) warn.push('The chart already has ' + c.name + ' as its Primary insurance. Go on only if this is a new policy.');
+    if (/^\s*(?:ADDED TO|INSURANCE UPDATED IN) LIGHTNINGSTEP/i.test(raw)) warn.push('This is a message Office Tools wrote after an earlier entry, not a new VOB. Go on only if you mean to.');
+    var medicaid = c.id === '43';
+    var member = medicaid ? (v.medicaidId || v.memberId) : (v.memberId || v.medicaidId);
+    var effIso = isoDate(v.effective), verIso = v.verified ? isoDate(v.verified) : '';
+    var result = 'Teams VOB' + (v.verified ? ' verified ' + v.verified : '') + (v.rep ? ' by ' + v.rep : '') + (v.callRef ? ', call ref ' + v.callRef : '') + '. Entered with ' + TOOL + '.';
+    var row = function (label, html) { return '<tr><td style="padding:4px 8px 4px 0;color:#555;white-space:nowrap;vertical-align:top">' + label + '</td><td style="padding:4px 0">' + html + '</td></tr>'; };
+    var css = 'box-sizing:border-box;padding:5px;border:1px solid #bbb;border-radius:6px';
+    var lab = 'display:block;margin:6px 0;color:#111;font-weight:400;opacity:1';
+    var question = !old ? '<p style="margin:10px 0 4px;color:#555">There is no active primary insurance on the chart now, so there is no old one to end.</p>'
+      : '<p style="margin:12px 0 4px"><b>Did the old insurance end?</b> <span style="color:#555">The old one is ' + esc(old.name) + '.</span></p>' +
+        '<label style="' + lab + '"><input type="radio" name="chot-ins-old" value="ended"> Yes. Its last day was <input id="chot-insf-last" type="date" value="' + esc(dayBefore(effIso)) + '" style="padding:4px"></label>' +
+        '<label style="' + lab + '"><input type="radio" name="chot-ins-old" value="both"> No, the patient has both. ' + esc(old.name) + ' stays as secondary.</label>';
+    box((stop ? '<div style="' + RED + '"><b>Stopped:</b> ' + esc(stop) + '</div>' : '') +
+      (warn.length ? '<div style="background:#fffbeb;border:1px solid #d97706;border-radius:8px;padding:8px 10px;margin:8px 0;font-size:14px">' + warn.map(function (w) { return '&bull; ' + esc(w); }).join('<br>') + '</div>' : '') +
+      '<p style="margin:6px 0;font-size:14px;color:#555">Check everything. Fix anything here. ' + (practiceOn() ? 'Practice mode is on, so nothing will be saved.' : 'Nothing is saved until you click <b>Save to LightningStep</b>.') + '</p>' +
+      '<table style="width:100%;border-collapse:collapse;font-size:14px">' +
+      row('Patient', '<b>' + esc(P.name) + '</b> <span style="color:#555">' + (dobSeen ? 'The VOB name and date of birth agree with the chart.' : 'The VOB name agrees with the chart. The date of birth is checked against LightningStep before anything is saved.') + '</span>') +
+      row('New insurance', c.stop ? '<b style="color:#b91c1c">Not set</b>' : '<b>' + esc(c.name) + '</b> (contract ' + c.id + ') <span style="color:#555">from the VOB: ' + esc(v.insurance) + (v.plan ? ', ' + esc(v.plan) : '') + '. It becomes the Primary insurance.</span>') +
+      row(medicaid ? 'Medicaid ID' : 'Member ID', '<input id="chot-insf-member" value="' + esc(member) + '" style="width:220px;' + css + '">') +
+      row('Group number', '<input id="chot-insf-group" value="' + esc(v.group || '') + '" style="width:220px;' + css + '">') +
+      row('Effective date', '<input id="chot-insf-eff" type="date" value="' + esc(effIso) + '" style="padding:5px">') +
+      row('Authorization needed', '<select id="chot-insf-auth" style="padding:5px"><option' + (/yes/i.test(v.authReq) ? ' selected' : '') + '>Yes</option><option' + (/yes/i.test(v.authReq) ? '' : ' selected') + '>No</option></select>') +
+      row('Date verified', '<input id="chot-insf-ver" type="date" value="' + esc(verIso) + '" style="padding:5px"> <span style="color:#555">Leave it empty if the insurance is not verified yet.</span>') +
+      row('Verification result', '<input id="chot-insf-result" value="' + esc(result) + '" style="width:100%;' + css + '"><div style="color:#555;font-size:12px">One line. It is saved as the status note of the insurance when there is a verified date.</div>') +
+      '</table>' + question +
+      '<div id="chot-ins-m" style="margin:10px 0;font-size:14px"></div>' +
+      '<button type="button" id="chot-ins-back" style="padding:9px 14px;border-radius:8px;border:1px solid #999;background:#fff;cursor:pointer">Back</button> ' +
+      (stop ? '' : '<button type="button" id="chot-ins-run" style="' + btnCss + '">' + (practiceOn() ? 'Practice run (saves nothing)' : 'Save to LightningStep') + '</button>'));
+    $id('chot-ins-back').onclick = function () { if (!state.running) first(P); };
+    // The last day follows the effective date (the day before it) until she types a last day of her own.
+    var lastTyped = false;
+    if ($id('chot-insf-last')) {
+      $id('chot-insf-last').oninput = function () { lastTyped = true; };
+      $id('chot-insf-eff').oninput = function () { if (!lastTyped) $id('chot-insf-last').value = dayBefore($id('chot-insf-eff').value); };
+    }
+    if ($id('chot-ins-run')) $id('chot-ins-run').onclick = function () { run(P, v, c, old); };
+  }
+
+  // ----- the run -----
+  async function run(P, v, c, old) {
+    if (state.running) return; // one run per click: a second click while it works does nothing
+    var g = function (id) { var el = $id(id); return el ? String(el.value || '').trim() : ''; };
+    var f = { member: g('chot-insf-member').replace(/[\s-]/g, '').toUpperCase(), group: g('chot-insf-group'), eff: g('chot-insf-eff'), auth: g('chot-insf-auth'), ver: g('chot-insf-ver'), result: g('chot-insf-result'), last: g('chot-insf-last') };
+    var choice = old ? ((document.querySelector('input[name="chot-ins-old"]:checked') || {}).value || '') : '';
+    var ended = choice === 'ended';
+    var say = function (msg) { $id('chot-ins-m').innerHTML = '<span style="color:#b91c1c">' + esc(msg) + '</span>'; };
+    if (!f.member || !f.eff) { say('Fill in: ' + [f.member ? '' : 'member ID', f.eff ? '' : 'effective date'].filter(Boolean).join(', ')); return; }
+    if (old && !choice) { say('Answer the question first: did the old insurance end?'); return; }
+    if (ended && !/^\d{4}-\d{2}-\d{2}$/.test(f.last)) { say('Fill in the last day of the old insurance.'); return; }
+    if (f.ver && !f.result) { say('Write one line in "Verification result".'); return; }
+    state.running = true; $id('chot-ins-run').disabled = true;
+    var verUs = f.ver ? usDate(f.ver) : '';
+    var steps = ['New insurance: ' + c.name + ', Primary, ' + (f.ver ? 'verified ' + verUs : 'not verified')];
+    if (ended) steps.push('Old insurance: ' + old.name + ', last day ' + usDate(f.last) + ', not active');
+    steps.push('Read the insurance list on the chart again');
+    var lastStep = steps.length - 1;
+    box('<p id="chot-ins-top" style="margin:6px 0">' + (practiceOn() ? 'Practice run. Nothing is being saved.' : 'Saving. Don\'t close this box or leave the page.') + '</p><ol id="chot-ins-s" style="margin:8px 0 8px 18px;padding:0;line-height:1.8">' + steps.map(function (s, i) { return '<li id="chot-ins-s' + i + '">' + esc(s) + ' <span></span></li>'; }).join('') + '</ol><div id="chot-ins-done" style="margin:10px 0"></div>');
+    // ok: true (green tick), false (red cross), 'practice' (amber) or null (working).
+    var mark = function (i, ok, note) { var li = $id('chot-ins-s' + i); if (!li) return; li.style.color = ok === true ? '#166534' : ok === false ? '#b91c1c' : ok === 'practice' ? '#b45309' : '#111'; li.querySelector('span').textContent = ok === true ? '✓ ' + (note || '') : ok === false ? '✗ ' + (note || '') : ok === 'practice' ? (note || '') : '… ' + (note || ''); };
+    var done = function (html) { var el = $id('chot-ins-done'), top = $id('chot-ins-top'); if (el) el.innerHTML = html; if (top) top.textContent = 'Finished.'; };
+    // What the IOP and PHP rule says about the new primary insurance, when the patient is in IOP or PHP.
+    var have = programType(P.adm.program), wantProg = ruleProgram(c.id);
+    var rule = have && have !== wantProg ? '<div style="' + AMBER + '">The program rule now says ' + wantProg + '. Do not change the program. Tell Mendy.</div>' : '';
+    var inq = P.ctx.inquiryId, payersUrl = '/inquiry/show/' + inq + '?section=payors';
+    var before = P.rows.map(function (r) { return String(r.id); });
+    // hold.pressed turns true once a LightningStep button has really been clicked in step (a). From then on
+    // the change may have gone through whatever happens next, so nothing is said until the chart has been read.
+    var hold = { pressed: false }, newId = '', trouble = null, practice = false, fr = null, oldPressed = false;
+
+    // (a) the new insurance, as Primary: New patient's own payer step.
+    mark(0, null, 'working');
+    try {
+      // The episode comes from the Add Payer link on this patient's own inquiry page, as in New patient.
+      var res = await chotFetch(payersUrl, { credentials: 'same-origin' });
+      var pc = (await res.text()).match(new RegExp('/payor/create/' + inq + '/(\\d+)'));
+      if (!pc) throw new Error('Couldn\'t find the Add Payer link on the inquiry page.');
+      newId = await NP.payerStep('Insurance 1', { inquiry: inq, episode: pc[1], contractId: c.id, member: f.member, eff: f.eff, group: f.group, auth: f.auth, verified: verUs, result: f.result, person: { name: v.name, dob: v.dob } }, hold);
+      mark(0, true, 'saved');
+    } catch (e) {
+      if (e && e.practice) { practice = true; mark(0, 'practice', '(practice: not saved)'); }
+      else if (!hold.pressed) {
+        // Before any LightningStep button was clicked: nothing was sent.
+        state.running = false; mark(0, false, e && e.otherPerson ? 'stopped' : String((e && e.message) || e));
+        done('<div style="' + RED + '">' + (e && e.otherPerson ? '<b>This VOB is for a different person.</b> LightningStep\'s own record of this patient does not agree with the name or the date of birth in the VOB.' : '<b>Stopped.</b> ' + esc(String((e && e.message) || e))) + ' Nothing was saved.</div>');
+        return;
+      } else { trouble = e; mark(0, false, 'not confirmed yet'); }
+    }
+
+    // TODO(live): the answer "No, the patient has both" was not run live. Seen live on a "Yes" run: LightningStep
+    // itself moves the old Primary to Secondary when the new Primary is saved. Not seen: that it then leaves
+    // it active. Run it once on a demo chart: the old payer must read Secondary, Active? Yes, and the box must
+    // end green. If LightningStep does anything else, the read in (c) says so in red.
+
+    // (b) the old insurance ended: its last day, and not active. Only when (a) went through (or in practice).
+    if (ended && !trouble && !(practice && !practiceOn())) {
+      mark(1, null, 'working');
+      var path = '/payor/' + old.id + '/edit';
+      try {
+        fr = await NP.frame(path);
+        var w = fr.contentWindow; await NP.idle(w);
+        var d = w.document, $ = w.jQuery;
+        if (String(w.location.pathname).replace(/\/+$/, '') !== path) throw new Error('LightningStep opened another page in place of the old insurance.');
+        // Run live (night of 5 to 6 Dec 2026, a demo chart): dateterm, isactive and planpriority were found here,
+        // dateterm kept its YYYY-MM-DD value, and the untick of isactive inside its closed panel was taken by
+        // Save (POST /payor/<id>). Stored afterwards: priority 2, not active, the term date. What the page does
+        // after Save (stays, or moves on) was not noted. It does not matter: the read of the chart below is
+        // what decides.
+        var btn = d.querySelector('button#saveButton'), form = btn ? (btn.form || btn.closest('form')) : null, scope = form || d;
+        var term = scope.querySelector('#dateterm, [name="dateterm"]');
+        var act = scope.querySelector('input[type="checkbox"]#isactive, input[type="checkbox"][name="isactive"]');
+        var pri = scope.querySelector('#planpriority, [name="planpriority"]');
+        var gone = [btn ? '' : 'the Save button', term ? '' : 'the term date', act ? '' : 'the Active box', pri ? '' : 'the priority'].filter(Boolean);
+        if (gone.length) throw new Error('The old insurance\'s edit page is not as expected (missing: ' + gone.join(', ') + ').');
+        $(term).val(f.last).trigger('input').trigger('change');
+        if (act.checked) { act.click(); if (act.checked) { act.checked = false; $(act).trigger('change'); } }
+        await sleep(400);
+        var took = String(term.value || '').trim();
+        if (/^\d{1,2}\/\d{1,2}\/\d{4}$/.test(took)) took = isoDate(took);
+        if (took !== f.last || act.checked) throw new Error('The old insurance\'s form didn\'t take the values.');
+        press(btn, 'Insurance 2: save the old insurance', form);
+        oldPressed = true;
+        // Wait for the save. LightningStep may move the frame on, or stay on the page.
+        for (var k = 0; k < 10 && !leftPage(w, path); k++) await sleep(500);
+        mark(1, null, 'sent');
+      } catch (e2) {
+        if (e2 && e2.practice) { practice = true; mark(1, 'practice', '(practice: filled in and checked, not saved)'); }
+        else { trouble = e2; mark(1, false, oldPressed ? 'not confirmed yet' : String((e2 && e2.message) || e2)); }
+      }
+    }
+
+    if (practice) {
+      // Practice mode: the old insurance's form was filled in and checked in a hidden frame, then thrown away.
+      // The New Payer page is not opened at all in practice mode (a page whose address ends in /create may make
+      // a row just by opening).
+      // TODO(live): confirm that opening /payor/<id>/edit and filling the term date WITHOUT clicking Save
+      // changes nothing in LightningStep. Until that is checked, practise Insurance on a Demo patient only.
+      try { if (fr) fr.remove(); } catch (x) {}
+      state.running = false;
+      mark(lastStep, 'practice', '(practice: not run)');
+      done('<div style="' + AMBER + '"><b>Practice run finished. Nothing was saved.</b><br>A real run does this, in this order:<ul style="margin:6px 0 6px 18px;padding:0">' +
+        '<li>Adds ' + esc(c.name) + ' as the Primary insurance (' + (f.ver ? 'verified ' + esc(verUs) : 'not verified') + ').</li>' +
+        (old ? (ended ? '<li>Gives ' + esc(old.name) + ' its last day, ' + esc(usDate(f.last)) + ', and makes it not active.</li>' : '<li>Leaves ' + esc(old.name) + ' on the chart as secondary.</li>') : '') +
+        '<li>Reads the insurance list on the chart again, and only then says Done.</li></ul>Then it gives you a message to paste in the VOB chat in Teams.</div>' + rule);
+      return;
+    }
+
+    // (c) What decides is the chart's own payer table, not what the frames did: up to 10 reads, 1.5 seconds
+    // apart, until the new insurance is Primary and the old one is not active (ended) or Secondary (kept).
+    // The frame stays until then, so a save that is still on its way is not cut off.
+    mark(lastStep, null, 'checking');
+    var want = { newId: newId, before: before, oldId: old ? old.id : '', ended: ended };
+    var seen = null, got = checkInsuranceChange(null, want);
+    for (var n = 0; n < 10 && !got.ok; n++) {
+      if (n) await sleep(1500);
+      try {
+        var rows = await CK.readPayerRows({ clientId: P.ctx.clientId });
+        if (rows) { seen = rows; got = checkInsuranceChange(rows, want); }
+      } catch (x) {}
+      // The old insurance's Save was never clicked, so waiting longer cannot change what the chart says about it.
+      if (got.newOk && ended && !oldPressed) break;
+    }
+    try { if (fr) fr.remove(); } catch (x) {}
+    state.running = false;
+    mark(0, got.newOk, got.newOk ? 'on the chart as Primary' : 'not on the chart as Primary');
+    if (ended) mark(1, got.oldOk, got.oldOk ? 'not active' : 'still active');
+    mark(lastStep, got.ok, got.ok ? 'it matches' : 'it does not match');
+    if (!got.ok) {
+      var what = [];
+      if (seen) {
+        what.push(got.newOk ? esc(c.name) + ' is on the chart as the Primary insurance.' : 'The new insurance (' + esc(c.name) + ') does not show as an active Primary insurance.');
+        if (old && !got.oldOk) what.push(ended ? esc(old.name) + ' still shows as active. Its last day was not saved.' : esc(old.name) + ' does not show as an active Secondary insurance.');
+      }
+      done('<div style="' + RED + '"><b>LightningStep didn\'t confirm the insurance change.</b> Open the insurance page and look before you try again.' +
+        (what.length ? '<ul style="margin:6px 0 6px 18px;padding:0">' + what.map(function (x) { return '<li>' + x + '</li>'; }).join('') + '</ul>' : '') +
+        (seen ? '<div style="margin-top:6px">The chart shows this now:</div>' + rowsHtml(seen) : '<div style="margin-top:6px">The insurance list on the chart could not be read.</div>') +
+        (trouble && trouble.message ? '<div style="margin-top:6px;font-size:13px;color:#555">What the tool saw: ' + esc(trouble.message) + '</div>' : '') +
+        '<div style="margin-top:8px"><a href="' + payersUrl + '">Open the insurance page</a></div></div>');
+      return;
+    }
+    // The message for the VOB chat. It holds what she just typed or pasted, for her to copy. It is not stored.
+    var msg = chatMessage('insurance', { name: P.name, dob: v.dob, insurance: c.name, contractId: c.id, member: f.member, group: f.group, eff: f.eff, verified: f.ver, old: old ? { name: old.name, ended: ended ? f.last : '' } : null });
+    var lines = [esc(c.name) + ' is the Primary insurance, ' + (f.ver ? 'verified ' + esc(verUs) : 'NOT verified yet') + '.'];
+    if (old) lines.push(ended ? esc(old.name) + ' ended on ' + esc(usDate(f.last)) + ' and is not active.' : esc(old.name) + ' stays on the chart as Secondary.');
+    done('<div style="' + GREEN + '"><b>Done. The insurance is updated for ' + esc(P.name) + '.</b>' +
+      '<ul style="margin:6px 0 6px 18px;padding:0">' + lines.map(function (x) { return '<li>' + x + '</li>'; }).join('') + '</ul>' + rule +
+      (f.ver ? '' : '<div style="margin-top:4px">The insurance is not verified yet. When the VOB is done, open it on the chart and mark it Verified.</div>') +
+      '<div style="margin-top:8px">Upload the new card: Scanned Documents, category Insurance.</div>' +
+      '<div style="margin-top:10px;padding-top:8px;border-top:1px solid #86efac"><b>Message for the VOB chat</b> <button type="button" id="chot-ins-copy" style="margin-left:8px;padding:4px 14px;border-radius:6px;border:0;background:#0e7490;color:#fff;font-weight:600;cursor:pointer">Copy</button>' +
+      '<textarea id="chot-ins-msg" readonly rows="9" style="display:block;width:100%;box-sizing:border-box;margin-top:6px;font:13px ui-monospace,Consolas,monospace;border:1px solid #bbb;border-radius:6px;padding:6px;background:#fff;color:#111">' + esc(msg) + '</textarea>' +
+      '<div style="color:#555;font-size:13px;margin-top:4px">Click Copy, then paste it in the VOB chat in Teams.</div></div></div>');
+    wireCopy($id('chot-ins-copy'), $id('chot-ins-msg'));
+  }
+
+  return { open: open, busy: function () { return !!state.running; } };
 })();
 
   } // end of lightningStep()
@@ -1961,6 +2554,8 @@ var CK = (function () {
         tc: tc, isoDate: isoDate, t12: t12, usDate: usDate,
         parseVob: parseVob, parsePrescreen: parsePrescreen, textToLines: textToLines, pickContract: pickContract,
         isStraightMedicaid: isStraightMedicaid, programType: programType, requestedProgram: requestedProgram, programRule: programRule,
+        CONTRACTS: CONTRACTS, ruleProgram: ruleProgram, isOutpatient: isOutpatient, OP_SUB: OP_SUB, OP_LABEL: OP_LABEL,
+        samePerson: samePerson, dayBefore: dayBefore, chatMessage: chatMessage, checkInsuranceChange: checkInsuranceChange,
         evaluateChart: evaluateChart, pdfText: pdfText,
         parsePayerRows: parsePayerRows, parsePayerView: parsePayerView, parseEmergency: parseEmergency,
         pickPrimaryDiagnosis: pickPrimaryDiagnosis, parseConsents: parseConsents, pickNextAppointment: pickNextAppointment,

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         CrossHope Office Tools
 // @namespace    https://crosshopetreatment.com/office-tools
-// @version      0.2.0
+// @version      0.2.1
 // @description  CrossHope office helpers for LightningStep: New patient (PHP, IOP or Outpatient, from the Teams VOB), Chart check, Insurance (a changed insurance), Discharge, ROI, New letter (CrossHope letterhead in Word) and Help.
 // @author       CrossHope
 // @match        https://chtc.lightningstep.com/*
@@ -25,7 +25,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.2.0';
+  var VERSION = '0.2.1';
   // Written into LightningStep notes so the record shows which tool made the entry.
   var TOOL = 'Office Tools';
 
@@ -38,6 +38,17 @@
     roi: '',
     newLetter: '',
     practice: ''
+  };
+  // 0.2.1: where each button's training is on the office manager's computer (Desktop > LightningStep Training).
+  // Shown in Help when the button has no clip link above. Folder and clip names as copied from OneDrive on 6 Dec 2026.
+  const CLIP_WHERE = {
+    newPatient: '2 - New patients: Clip 06 (PHP or IOP) and Clip 20 (Outpatient)',
+    chartCheck: '2 - New patients: Clip 09',
+    insurance: '4 - Special cases: Clip 14',
+    discharge: '3 - Changes and discharge: Clip 11',
+    roi: '2 - New patients: Clip 07',
+    newLetter: '6 - Office Tools buttons: the buttons guide (PDF)',
+    practice: '6 - Office Tools buttons: the buttons guide (PDF)'
   };
 
   // ---------- Practice mode ----------
@@ -1016,7 +1027,8 @@ async function pdfText(bytes, inflate) {
       var p = document.createElement('div'); p.style.cssText = 'color:#333;margin:2px 0'; p.textContent = it[2]; row.appendChild(p);
       var clip = CLIPS[it[1]];
       if (clip) { var a = document.createElement('a'); a.href = clip; a.target = '_blank'; a.rel = 'noopener'; a.textContent = 'Watch the training clip'; row.appendChild(a); }
-      else { var s = document.createElement('span'); s.style.cssText = 'color:#777;font-size:13px'; s.textContent = 'Training clip: coming soon'; row.appendChild(s); }
+      else if (CLIP_WHERE[it[1]]) { var s = document.createElement('div'); s.style.cssText = 'color:#555;font-size:13px'; s.textContent = 'Training: on your Desktop, open LightningStep Training > ' + CLIP_WHERE[it[1]] + '.'; row.appendChild(s); }
+      else { var s2 = document.createElement('span'); s2.style.cssText = 'color:#777;font-size:13px'; s2.textContent = 'Training clip: coming soon'; row.appendChild(s2); }
       box.appendChild(row);
     });
     var on = practiceOn();
@@ -1214,7 +1226,7 @@ var NP = (function () {
   var $id = function (id) { return document.getElementById(id); };
   var sleep = function (ms) { return new Promise(function (r) { setTimeout(r, ms); }); };
   var esc = function (s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); };
-  var STAFF = { mikaila: '133', james: '167', jimmy: '167', connie: '218', mendy: '92' };
+  var STAFF = { mikaila: '133', james: '167', jimmy: '167', connie: '218', mendy: '92', tamara: '153' };
   var CT = function () {
     var p = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Chicago', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }).formatToParts(new Date());
     var g = function (t) { return (p.find(function (x) { return x.type === t; }) || {}).value; };
@@ -1464,16 +1476,23 @@ var NP = (function () {
   // form, saves it, and waits until the new payer shows in the inquiry's payer list. Gives back the new payer's id.
   // These are the same lines New patient ran in 0.1, moved into one function so Insurance runs the same step.
   // who: the step's name for the practice guard ("New patient 2", "Insurance 1").
-  // p: { inquiry, episode, contractId, member, eff, group, auth, verified, result, person }
+  // p: { inquiry, episode, contractId, member, eff, group, auth, verified, result, rep, callRef, person }
   //   verified: the DATE VERIFIED as it stands in the VOB, or '' when there is none. With a date the payer is
-  //             saved as Verified with `result` as its status note. With none it is saved as NOT verified.
+  //             saved as Verified. With none it is saved as NOT verified (Status "Pending").
+  //   result:   the one-line verification result. 0.2.1: it goes in full in Additional Information (`note`),
+  //             with "NOT VERIFIED YET." in front when there is no date. LightningStep keeps only 50 characters
+  //             of the Status Note (seen live 6 Dec 2026: "...by Test only, call r"), so a verified payer's
+  //             Status Note is a short line that points to Additional Information.
+  //   rep, callRef: the VOB's INSURANCE REP and CALL REF #, written to Representative Name and Reference Number.
   //   person:   Insurance only: { name, dob } from the VOB. LightningStep copies the patient's own name and date
   //             of birth into the insured boxes when "Self" is picked. They must agree with the VOB, or it stops
   //             before anything is clicked.
   // hold: when given, hold.pressed turns true once a LightningStep button has really been clicked (the priority
   //       pop-up's OK, or Save). From then on the caller must look at the chart before it says anything.
   // PAYER_FIELDS is what practice mode writes down: the fields the lines below set.
-  var PAYER_FIELDS = ['#insreltoclient', '#fundingsrc', '#mccontract_id', '#planpriority', '#policyhomestate', '#memberidnumber', '#dateeffective', '#groupnumber', '#contractyn', '#eligibleyn', '#preauthyn', '#groupnumreq', '#labyn', '#otherpayoryn', '#vstatus', 'isverified', '#verifyresult'];
+  var PAYER_FIELDS = ['#insreltoclient', '#fundingsrc', '#mccontract_id', '#planpriority', '#policyhomestate', '#memberidnumber', '#dateeffective', '#groupnumber', '#contractyn', '#eligibleyn', '#preauthyn', '#groupnumreq', '#labyn', '#otherpayoryn', '#vstatus', 'isverified', '#verifyresult', 'note', 'repname', 'refnumber'];
+  // The Status Note for a verified payer (0.2.1). LightningStep keeps 50 characters of it.
+  function statusLine(d) { var s1 = 'Verified ' + d + '; see Additional Information'; return s1.length <= 50 ? s1 : ('Verified ' + d + '; see note').slice(0, 50); }
   async function payerStep(who, p, hold) {
     var fr = await frame('/payor/create/' + p.inquiry + '/' + p.episode, who + ': open the New Payer page and save the insurance', PAYER_FIELDS);
     try {
@@ -1508,20 +1527,28 @@ var NP = (function () {
       var o = function (n, val) { var el = frm.querySelector('#' + n); if (el) $(el).val(val).trigger('change'); };
       o('contractyn', 'Yes'); o('eligibleyn', 'Yes'); o('preauthyn', p.auth); o('groupnumreq', p.group ? 'Yes' : 'No'); o('labyn', 'Yes'); o('otherpayoryn', 'No');
       var iv = frm.querySelector('[name=isverified][type=checkbox]');
+      // 0.2.1: Additional Information (seen on the payer page 6 Dec 2026: textarea name="note", and
+      // Representative Name "repname" and Reference Number "refnumber" in the same form).
+      var nt = frm.querySelector('textarea[name="note"]');
+      var fullNote = p.result ? (p.verified ? '' : 'NOT VERIFIED YET. ') + p.result : '';
       if (p.verified) {
         $(frm.querySelector('select#vstatus')).val('Verified').trigger('change');
         if (iv && !iv.checked) iv.click();
-        setv(w, '#verifyresult', p.result, frm);
+        // Without the Additional Information box the whole line goes in the Status Note, as in 0.2.0.
+        setv(w, '#verifyresult', nt && fullNote ? statusLine(p.verified) : p.result, frm);
       } else {
-        // Not verified (0.2.0): the "verified" box is left unticked and no status note is written. The status
-        // pick-list is set to "Pending" when it has that choice.
-        // TODO(live): the unverified path was not run live. On a demo chart, save a payer from a VOB with no
-        // DATE VERIFIED line and open it: Verified must be unticked, and note what Status reads (the pick-list
-        // is taken to offer "Pending"). Chart check must then show "is not marked Verified" in red.
+        // Not verified: the "verified" box is left unticked and no status note is written. The status
+        // pick-list is set to "Pending".
+        // Run live (6 Dec 2026, evening, a Demo patient, Insurance with no DATE VERIFIED): "Pending" is a
+        // choice in select#vstatus, and the payer was stored with Status Pending, Verified unticked and the
+        // Status Note blank. Chart check then said "is not marked Verified".
         var vs = frm.querySelector('select#vstatus');
         var pend = vs ? [].filter.call(vs.options, function (x) { return /^pending$/i.test(String(x.value).trim()) || /^pending$/i.test(String(x.text).trim()); })[0] : null;
         if (pend) $(vs).val(pend.value).trigger('change');
       }
+      if (nt && fullNote) $(nt).val(fullNote).trigger('input').trigger('change');
+      var rn = frm.querySelector('[name="repname"]'); if (rn && p.rep) $(rn).val(p.rep).trigger('change');
+      var rf = frm.querySelector('[name="refnumber"]'); if (rf && p.callRef) $(rf).val(p.callRef).trigger('change');
       var sober = frm.querySelector('[name=issoberliving]'); if (sober && sober.checked) sober.click();
       await sleep(600);
       var pfd = new FormData(frm), pg = function (k6) { return (pfd.get(k6) || '').trim(); };
@@ -1530,6 +1557,7 @@ var NP = (function () {
       if (pg('memberidnumber') !== p.member) pbad.push('member id'); if (pg('insreltoclient') !== 'Self') pbad.push('relationship');
       if (!pg('insdob')) pbad.push('insured date of birth'); if (pfd.has('issoberliving')) pbad.push('sober living');
       if (!p.verified && iv && iv.checked) pbad.push('verified box is ticked');
+      if (nt && fullNote && pg('note') !== fullNote.trim()) pbad.push('additional information');
       if (pbad.length) throw new Error('Payer form check failed: ' + pbad.join(', '));
       var payList = async function () { var ph = await (await chotFetch('/inquiry/show/' + p.inquiry + '?section=payors', { credentials: 'same-origin' })).text(); return (ph.match(/\/payor\/(\d+)\/edit/g) || []).map(function (x) { return x.match(/\d+/)[0]; }); };
       var p0 = await payList();
@@ -1634,7 +1662,8 @@ var NP = (function () {
       // 2. payer
       mark(i, null, 'working');
       made.payer = await payerStep('New patient 2', { inquiry: made.inquiry, episode: made.episode, contractId: D.contract.id, member: f.member, eff: f.eff, group: f.group, auth: f.auth, verified: D.v.verified || '',
-        result: 'Teams VOB' + (D.v.verified ? ' verified ' + D.v.verified : '') + (D.v.rep ? ' by ' + D.v.rep : '') + (D.v.callRef ? ', call ref ' + D.v.callRef : '') + '. Entered with ' + TOOL + '.' });
+        result: 'Teams VOB' + (D.v.verified ? ' verified ' + D.v.verified : '') + (D.v.rep ? ' by ' + D.v.rep : '') + (D.v.callRef ? ', call ref ' + D.v.callRef : '') + '. Entered with ' + TOOL + '.',
+        rep: D.v.rep || '', callRef: D.v.callRef || '' });
       mark(i, true, 'payer ' + made.payer); i++;
 
       // 3. admission
@@ -2287,10 +2316,9 @@ var INS = (function () {
 
   // Who is this chart, and what insurance is on it now. Reads only: the census and the admissions list (the two
   // reads Chart check starts with), then the payer table on the chart page.
-  // TODO(live): the census row is known to carry the name (lnamefname). Whether it also carries the date of
-  // birth, and under which name, was not seen: `dob`, `dateofbirth` and `birthdate` are tried (in readAdmission).
-  // Look at one row of the POST /home/census answer. With no date there, the first screen compares the name
-  // only, and the date of birth is compared one step later, on the New Payer page, before anything is clicked.
+  // Seen live (6 Dec 2026, evening, a Demo patient): the census row carries the name (lnamefname) and the date
+  // of birth as `dob` (YYYY-MM-DD). A VOB whose DOB was one day off stopped on the first screen, "This VOB is
+  // for a different person", with nothing saved. The New Payer page check stays as a second guard.
   async function load() {
     var ctx = { clientId: (location.pathname.match(/\/client\/index\/(\d+)/) || [])[1] || '', inquiryId: (location.pathname.match(/\/inquiry\/show\/(\d+)/) || [])[1] || '' };
     var adm = await CK.readAdmission(ctx);
@@ -2370,7 +2398,7 @@ var INS = (function () {
       row('Effective date', '<input id="chot-insf-eff" type="date" value="' + esc(effIso) + '" style="padding:5px">') +
       row('Authorization needed', '<select id="chot-insf-auth" style="padding:5px"><option' + (/yes/i.test(v.authReq) ? ' selected' : '') + '>Yes</option><option' + (/yes/i.test(v.authReq) ? '' : ' selected') + '>No</option></select>') +
       row('Date verified', '<input id="chot-insf-ver" type="date" value="' + esc(verIso) + '" style="padding:5px"> <span style="color:#555">Leave it empty if the insurance is not verified yet.</span>') +
-      row('Verification result', '<input id="chot-insf-result" value="' + esc(result) + '" style="width:100%;' + css + '"><div style="color:#555;font-size:12px">One line. It is saved as the status note of the insurance when there is a verified date.</div>') +
+      row('Verification result', '<input id="chot-insf-result" value="' + esc(result) + '" style="width:100%;' + css + '"><div style="color:#555;font-size:12px">One line. It is saved in Additional Information on the insurance.</div>') +
       '</table>' + question +
       '<div id="chot-ins-m" style="margin:10px 0;font-size:14px"></div>' +
       '<button type="button" id="chot-ins-back" style="padding:9px 14px;border-radius:8px;border:1px solid #999;background:#fff;cursor:pointer">Back</button> ' +
@@ -2414,7 +2442,7 @@ var INS = (function () {
     var before = P.rows.map(function (r) { return String(r.id); });
     // hold.pressed turns true once a LightningStep button has really been clicked in step (a). From then on
     // the change may have gone through whatever happens next, so nothing is said until the chart has been read.
-    var hold = { pressed: false }, newId = '', trouble = null, practice = false, fr = null, oldPressed = false;
+    var hold = { pressed: false }, newId = '', trouble = null, practice = false, fr = null, oldPressed = false, epi = '';
 
     // (a) the new insurance, as Primary: New patient's own payer step.
     mark(0, null, 'working');
@@ -2423,7 +2451,8 @@ var INS = (function () {
       var res = await chotFetch(payersUrl, { credentials: 'same-origin' });
       var pc = (await res.text()).match(new RegExp('/payor/create/' + inq + '/(\\d+)'));
       if (!pc) throw new Error('Couldn\'t find the Add Payer link on the inquiry page.');
-      newId = await NP.payerStep('Insurance 1', { inquiry: inq, episode: pc[1], contractId: c.id, member: f.member, eff: f.eff, group: f.group, auth: f.auth, verified: verUs, result: f.result, person: { name: v.name, dob: v.dob } }, hold);
+      epi = pc[1];
+      newId = await NP.payerStep('Insurance 1', { inquiry: inq, episode: pc[1], contractId: c.id, member: f.member, eff: f.eff, group: f.group, auth: f.auth, verified: verUs, result: f.result, rep: v.rep || '', callRef: v.callRef || '', person: { name: v.name, dob: v.dob } }, hold);
       mark(0, true, 'saved');
     } catch (e) {
       if (e && e.practice) { practice = true; mark(0, 'practice', '(practice: not saved)'); }
@@ -2435,10 +2464,8 @@ var INS = (function () {
       } else { trouble = e; mark(0, false, 'not confirmed yet'); }
     }
 
-    // TODO(live): the answer "No, the patient has both" was not run live. Seen live on a "Yes" run: LightningStep
-    // itself moves the old Primary to Secondary when the new Primary is saved. Not seen: that it then leaves
-    // it active. Run it once on a demo chart: the old payer must read Secondary, Active? Yes, and the box must
-    // end green. If LightningStep does anything else, the read in (c) says so in red.
+    // Run live (6 Dec 2026, evening, a Demo patient): the answer "No, the patient has both". LightningStep
+    // itself moved the old Primary (Medicaid Arkansas) to Secondary and left it active, and the box ended green.
 
     // (b) the old insurance ended: its last day, and not active. Only when (a) went through (or in practice).
     if (ended && !trouble && !(practice && !practiceOn())) {
@@ -2533,7 +2560,9 @@ var INS = (function () {
     done('<div style="' + GREEN + '"><b>Done. The insurance is updated for ' + esc(P.name) + '.</b>' +
       '<ul style="margin:6px 0 6px 18px;padding:0">' + lines.map(function (x) { return '<li>' + x + '</li>'; }).join('') + '</ul>' + rule +
       (f.ver ? '' : '<div style="margin-top:4px">The insurance is not verified yet. When the VOB is done, open it on the chart and mark it Verified.</div>') +
-      '<div style="margin-top:8px">Upload the new card: Scanned Documents, category Insurance.</div>' +
+      // 0.2.1: the chart's Scanned Documents page (External Documents), /exdoc/index/<inquiry>/0/<episode>.
+      // Seen 6 Dec 2026: it opens with Single Upload and the category Insurance. Opening it saves nothing.
+      '<div style="margin-top:8px">Upload the new card: Scanned Documents, category Insurance.' + (epi ? ' <a href="/exdoc/index/' + esc(String(inq)) + '/0/' + esc(String(epi)) + '" target="_blank" rel="noopener">Open Scanned Documents</a>' : '') + '</div>' +
       '<div style="margin-top:10px;padding-top:8px;border-top:1px solid #86efac"><b>Message for the VOB chat</b> <button type="button" id="chot-ins-copy" style="margin-left:8px;padding:4px 14px;border-radius:6px;border:0;background:#0e7490;color:#fff;font-weight:600;cursor:pointer">Copy</button>' +
       '<textarea id="chot-ins-msg" readonly rows="9" style="display:block;width:100%;box-sizing:border-box;margin-top:6px;font:13px ui-monospace,Consolas,monospace;border:1px solid #bbb;border-radius:6px;padding:6px;background:#fff;color:#111">' + esc(msg) + '</textarea>' +
       '<div style="color:#555;font-size:13px;margin-top:4px">Click Copy, then paste it in the VOB chat in Teams.</div></div></div>');

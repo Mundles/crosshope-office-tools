@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         CrossHope Office Tools
 // @namespace    https://crosshopetreatment.com/office-tools
-// @version      0.1.1
+// @version      0.1.4
 // @description  CrossHope office helpers for LightningStep: New patient (Teams VOB + prescreen PDF to an admitted chart), Chart check, Discharge, ROI, New letter (CrossHope letterhead in Word) and Help.
 // @author       CrossHope
 // @match        https://chtc.lightningstep.com/*
@@ -25,7 +25,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.1.1';
+  var VERSION = '0.1.4';
   // Written into LightningStep notes so the record shows which tool made the entry.
   var TOOL = 'Office Tools';
 
@@ -155,6 +155,20 @@
   // "2026-12-05" -> "12/05/2026"
   var usDate = function (iso) { var m = String(iso || '').match(/^(\d{4})-(\d{2})-(\d{2})/); return m ? m[2] + '/' + m[3] + '/' + m[1] : String(iso || ''); };
 
+  // ----- Discharge: has the hidden frame LEFT the admission's edit page? (no page needed) -----
+  // editPath is that page's address, "/admission/<id>/edit". After a save LightningStep sends the frame on to the last
+  // full page this sign-in loaded. That can be any LightningStep page: on the first real run (6 Dec 2026) it
+  // was the chart, not the inquiry, and the old wait for "/inquiry/show/" ran out and called a good save a
+  // failure. So only "it left" is read from the address. Where it went means nothing.
+  // A frame with no page in it yet (blank), or one whose address can't be read, has not left.
+  var leftPage = function (w, editPath) {
+    try {
+      if (!/^https?:$/.test(String(w.location.protocol))) return false;
+      var p = String(w.location.pathname || '').replace(/\/+$/, ''), edit = String(editPath || '').replace(/\/+$/, '');
+      return !!p && (edit ? p !== edit : !/\/admission\/\d+\/edit$/.test(p));
+    } catch (e) { return false; }
+  };
+
   // ----- parse the Teams VOB -----
   function parseVob(raw) {
     var t = String(raw || '').replace(/\r/g, '').replace(/ /g, ' ');
@@ -281,8 +295,9 @@
   // ----- Chart check: reading what LightningStep sends back (no page needed) -----
   // Each of these takes the text of a LightningStep page (or a Document, whose HTML is taken) or an already
   // parsed JSON answer, and hands back only the few plain facts evaluateChart() needs. What the pages and lists
-  // look like was seen on the live site on 5 Dec 2026 (read only, on a test chart). No member ID, policy
-  // number, diagnosis or consent title leaves these functions, except the consent name used for matching.
+  // look like was seen on the live site on 5 and 6 Dec 2026 (read only, on a test chart and a demo chart). No
+  // member ID, policy number, status note, diagnosis or consent title leaves these functions, except the consent
+  // name used for matching.
   function htmlOf(src) {
     if (typeof src === 'string') return src;
     if (src && src.documentElement && typeof src.documentElement.outerHTML === 'string') return src.documentElement.outerHTML;
@@ -333,8 +348,11 @@
   // Columns are found by their heading words, never by position. Headings seen live, in order: Date, Type, Payor,
   // Effective Date, Priority, Benefit Requested/Verified?, Active?, Policy, Created By Patient, then the links
   // (/payor/<id>/edit, /payor/<id>, /payor/print/<id>). The Policy column is the policy number: it is never read.
-  // Returns [{ id, type, name, priority, primary, active, listVerified }], one per payer. listVerified is the part
-  // after the "/" in "No/No". Returns null when the table, or its Payor, Priority or Active? heading, is not there.
+  // Returns [{ id, type, name, priority, primary, active, listVerified }], one per payer. Returns null when the
+  // table, or its Payor, Priority or Active? heading, is not there.
+  // listVerified comes from the "Benefit Requested/Verified?" cell. Seen live (6 Dec 2026): it reads "No/No" for
+  // an unverified payer and "Yes/Yes - <the status note>" for a verified one. Only the second yes or no, the one
+  // after the "/", is taken. The rest of that cell is free text someone typed: it is never kept, shown or logged.
   // TODO(live): a chart with NO payer was not seen. This takes it to be zero body rows, or one row with no
   // /payor/<id> link (such a row is skipped). Check that on a chart with no payer, and what the census row's
   // `payor` shows for it. The inquiry page's Payers list (the fallback count in readPayerCount) needs the same check.
@@ -353,37 +371,44 @@
     var cell = function (cells, i) { return i < 0 ? '' : htmlText(cells[i]); };
     var out = [];
     rowCells(body).forEach(function (cells) {
-      var id = (cells.join(' ').match(/\/payor\/(?:print\/)?(\d+)/) || [])[1];
+      // The payer's id, from the row's own links: looked for inside the tags only, never in words typed into a cell.
+      var id = ((cells.join(' ').match(/<[a-z\/](?:[^>"']|"[^"]*"|'[^']*')*>/gi) || []).join(' ').match(/\/payor\/(?:print\/)?(\d+)/) || [])[1];
       if (!id) return; // "No data available in table", or any row that is not a payer
-      var pri = cell(cells, cPri), ver = cell(cells, cVer);
-      out.push({ id: id, type: cell(cells, cType), name: cell(cells, cName), priority: pri, primary: /^primary$/i.test(pri), active: yn(cell(cells, cAct)), listVerified: ver.indexOf('/') > -1 ? yn(ver.split('/').pop().trim()) : null });
+      var pri = cell(cells, cPri), yes2 = cell(cells, cVer).match(/^(?:yes|no)\s*\/\s*(yes|no)\b/i);
+      out.push({ id: id, type: cell(cells, cType), name: cell(cells, cName), priority: pri, primary: /^primary$/i.test(pri), active: yn(cell(cells, cAct)), listVerified: yes2 ? yn(yes2[1]) : null });
     });
     return out;
   }
 
   // The payer's own page (GET /payor/<id>, the view page). Seen live: select#planpriority (the chosen option reads
-  // "Primary"), input#memberidnumber (it has a value when a member ID is saved) and input#isverified, a checkbox
-  // (ticked when "I have verified this benefit" is ticked). Only yes or no leaves this function: the member ID is
-  // never kept, and the policy number box on the same page is never read.
-  // Returns { hasMemberId: true or false, verified: true, false or null (no such box), priority: the chosen words },
+  // "Primary"), input#memberidnumber (it has a value when a member ID is saved) and input#isverified ("I have
+  // verified this benefit"). That last one comes in two shapes (seen live 6 Dec 2026):
+  //   a VERIFIED payer:    a hidden input with value "1" (and the page has no status pick-list);
+  //   an UNVERIFIED payer: a checkbox with no "checked" attribute (and the status pick-list is there).
+  // So: a checkbox is verified when it has "checked"; a hidden input is verified when its value is "1", and not
+  // when it is "0" or empty. Only yes or no leaves this function: the member ID is never kept, and the policy
+  // number box on the same page is never read.
+  // Returns { hasMemberId: true or false, verified: true, false or null (can't tell), priority: the chosen words },
   // or { unknown: true } when the page has no member ID box at all (so it is not a payer's page).
   function parsePayerView(src) {
     var html = pageHtml(src), member = tagById(html, 'input', 'memberidnumber');
     if (!member) return { unknown: true };
-    var box = tagById(html, 'input', 'isverified', 'checkbox'), sel = tagById(html, 'select', 'planpriority');
+    var box = tagById(html, 'input', 'isverified', 'checkbox'), hid = box ? null : tagById(html, 'input', 'isverified', 'hidden'), sel = tagById(html, 'select', 'planpriority');
+    var flag = hid ? String(hid.attrs.value || '').trim() : '';
+    var verified = box ? 'checked' in box.attrs : hid ? (flag === '1' ? true : flag === '0' || flag === '' ? false : null) : null;
     var opts = sel ? (innerOf(html, 'select', sel.end) || '').split(/(?=<option\b)/i).filter(function (o) { return /^<option\b/i.test(o); }) : [];
     var chosen = opts.filter(function (o) { return 'selected' in tagAttrs((o.match(new RegExp('^<option' + TAG_REST, 'i')) || [''])[0]); })[0] || opts[0] || '';
-    return { hasMemberId: /\S/.test(member.attrs.value || ''), verified: box ? 'checked' in box.attrs : null, priority: htmlText(chosen.replace(/<\/option\s*>[\s\S]*$/i, '')) };
+    return { hasMemberId: /\S/.test(member.attrs.value || ''), verified: verified, priority: htmlText(chosen.replace(/<\/option\s*>[\s\S]*$/i, '')) };
   }
 
   // The emergency contact box on the same chart page: the element with class ls-emergency-container.
   // Seen live with no contact: its words are "Emergency Contact No Emergency Contact Listed".
-  // Returns { list: [] } for that, { list: [{ emergency: true }] } when it says anything else after the heading,
-  // and { unknown: true } when the box is not in the page or holds only the heading.
-  // TODO(live): what this box shows when an emergency contact EXISTS was not seen. Any other words after the
-  // heading are taken as "has one" (one entry, however many there are). Check it on a chart with one emergency
-  // contact, with two, and with a contact that is not an emergency contact. (table#tblcontacts on the same page
-  // has no emergency column, so it is not used.)
+  // Seen live with a contact (6 Dec 2026): after the heading come the contact's name, then the email, home and
+  // work lines ("Missing" where one is blank). So any other words after the heading mean "has one".
+  // Returns { list: [] } for none, { list: [{ emergency: true }] } for anything else (one entry, however many
+  // contacts there are), and { unknown: true } when the box is not in the page or holds only the heading.
+  // The words in the box are a person's name and phone numbers: they are only tested here, never kept or shown.
+  // (table#tblcontacts on the same page has no emergency column, so it is not used.)
   function parseEmergency(src) {
     var html = pageHtml(src), key = 'ls-emergency-container', at = -1;
     while ((at = html.indexOf(key, at + 1)) > -1) {
@@ -400,14 +425,19 @@
     return { unknown: true };
   }
 
-  // The diagnosis list (GET /clientdx/profile/records/<client>?clientId=<client>, JSON). Seen live:
-  // { recordsTotal, data: [{ priority_id: 1, priority: "Primary", isactive: 1, is_inactive: 0, ... }] }.
-  // Returns { primary: true } when an active row is the Primary one, { primary: false } when none is, and
-  // { unknown: true } when the answer is not that list. The diagnosis itself is never kept.
-  function pickPrimaryDiagnosis(json) {
-    if (!json || !Array.isArray(json.data)) return { unknown: true };
+  // The diagnosis list (GET /clientdx/profile/records/<EPISODE id>?clientId=<client id>, JSON). Seen live:
+  // { recordsTotal, data: [{ client_id, priority_id: 1, priority: "Primary", isactive: 1, is_inactive: 0, ... }] }.
+  // The id in the address is the EPISODE id. With a client id there, LightningStep answered with ANOTHER
+  // patient's rows (seen live 6 Dec 2026; 0.1.1 had this wrong). So every row's client_id is checked against
+  // clientId here: one row that is someone else's, or that has no client_id, makes the whole answer "unknown".
+  // Returns { primary: true } when an active row is the Primary one, { primary: false } when none is (an empty
+  // list means none), and { unknown: true } when the answer is not that list, is not all this patient's, or no
+  // clientId was given to check it against. The diagnosis itself is never kept.
+  function pickPrimaryDiagnosis(json, clientId) {
+    var mine = String(clientId == null ? '' : clientId).trim();
+    if (!json || !Array.isArray(json.data) || !mine) return { unknown: true };
+    if (json.data.some(function (d) { return !d || String(d.client_id == null ? '' : d.client_id).trim() !== mine; })) return { unknown: true };
     var primary = json.data.some(function (d) {
-      if (!d) return false;
       var off = String(d.is_inactive) === '1' || String(d.isactive) === '0';
       return !off && (String(d.priority_id) === '1' || /^primary$/i.test(htmlText(d.priority)));
     });
@@ -434,27 +464,37 @@
   }
 
   // The appointments list (GET /api/v1/inquiries/<inquiry>/appointments?timeframe=upcoming, JSON):
-  // { data: [{ start_date: "YYYY-MM-DD", start_time: "HH:MM:SS", status, ... }], meta: { total } }.
+  // { data: [{ start_date: "YYYY-MM-DD", start_time: "HH:MM:SS", status, type, ... }], meta: { total } }.
+  // Seen live (6 Dec 2026): `type` is "appointment" for a one-to-one visit and "group" for a program group
+  // session the patient is enrolled in. A group session is not a booked visit, so the two are kept apart.
   // nowIso is the time now at the clinic, "YYYY-MM-DDTHH:MM" (the list's times are clinic times).
-  // Returns { next: "YYYY-MM-DDTHH:MM" } for the soonest one still to come, { next: null } when there is none,
-  // and { unknown: true } when the answer is not that list. An appointment that is deleted, a no-show, cancelled
-  // by the client or the office, or completed does not count; nor does one that is not in the future.
+  // Returns { next, nextGroup }: the soonest one-to-one appointment still to come and the soonest group session
+  // still to come, each "YYYY-MM-DDTHH:MM" or null. Returns { unknown: true } when the answer is not that list,
+  // when no one-to-one was found but a row has a type not seen before, or when nothing at all was found and the
+  // list says it has more rows than it sent. A row that is deleted, a no-show, cancelled by the client or the
+  // office, or completed does not count; nor does one that is not in the future.
   function pickNextAppointment(json, nowIso) {
     var now = String(nowIso || '').replace(' ', 'T').slice(0, 16);
     if (!json || !Array.isArray(json.data) || !/^\d{4}-\d{2}-\d{2}/.test(now)) return { unknown: true };
     if (now.length < 16) now = now.slice(0, 10) + 'T00:00';
-    var gone = /^(deleted|noshow|client_cancelled|office_cancelled|completed)$/, best = '';
+    var gone = /^(deleted|noshow|client_cancelled|office_cancelled|completed)$/, next = '', nextGroup = '', other = false;
+    var sooner = function (a, b) { return !b || (a + 'T00:00').slice(0, 16) < (b + 'T00:00').slice(0, 16); };
     json.data.forEach(function (a) {
       if (!a || gone.test(String(a.status || '').trim().toLowerCase())) return;
       var d = String(a.start_date || '').slice(0, 10), t = String(a.start_time || '').match(/^(\d{1,2}):(\d{2})/);
       if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) return;
       var when = d + (t ? 'T' + ('0' + t[1]).slice(-2) + ':' + t[2] : '');
       if (t ? when <= now : d < now.slice(0, 10)) return; // already past (with no time given, today still counts)
-      if (!best || (when + 'T00:00').slice(0, 16) < (best + 'T00:00').slice(0, 16)) best = when;
+      var type = String(a.type || '').trim().toLowerCase();
+      if (type === 'appointment') { if (sooner(when, next)) next = when; }
+      else if (type === 'group') { if (sooner(when, nextGroup)) nextGroup = when; }
+      else other = true;
     });
+    // No one-to-one found, and a row is of a kind not seen before (it may be one): don't guess.
+    if (!next && other) return { unknown: true };
     // Nothing found, and the list says there are more rows than it sent: don't guess.
-    if (!best && json.meta && Number(json.meta.total) > json.data.length) return { unknown: true };
-    return { next: best || null };
+    if (!next && !nextGroup && json.meta && Number(json.meta.total) > json.data.length) return { unknown: true };
+    return { next: next || null, nextGroup: nextGroup || null };
   }
 
   // ----- Chart check: the rules (no page needed) -----
@@ -465,7 +505,8 @@
   //   allergies:    { count, nkda } or { unknown: true },
   //   diagnosis:    { primary } or { unknown: true },
   //   consents:     { list: [{ name, signed, expired }] } or { unknown: true },
-  //   appointments: { next: '2026-12-08T09:00' or null } or { unknown: true } }
+  //   appointments: { next: '2026-12-08T09:00' or null, nextGroup: the same for group sessions (may be left out) }
+  //                 or { unknown: true } }
   // payers.list holds the ACTIVE payers only; payers.count is every payer row on the chart.
   // A member ID is never passed in: only hasMemberId (true or false). A consent name is only matched, never shown.
   // Returns [{ id, label, status: 'ok' | 'missing' | 'warn', detail, fixUrl }].
@@ -564,11 +605,13 @@
     // 9. next appointment
     // The Fix link is LightningStep's calendar (the chart's own list is /client/index/<client>?section=scheduling).
     var T = data.appointments, L9 = 'Next appointment is booked', calUrl = '/calendar';
+    // "2026-12-08T14:30" -> "12/08/2026 at 2:30 PM"
+    var dayTime = function (v) { var m = String(v).match(/^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{1,2}:\d{2}))?/); return m ? m[2] + '/' + m[3] + '/' + m[1] + (m[4] ? ' at ' + t12(m[4]) : '') : String(v); };
     if (unk(T) || T.next === undefined) cant('appointment', L9, 'Open the calendar and look.', calUrl);
-    else if (T.next) {
-      var m = String(T.next).match(/^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{1,2}:\d{2}))?/);
-      add('appointment', L9, 'ok', 'Next appointment: ' + (m ? m[2] + '/' + m[3] + '/' + m[1] + (m[4] ? ' at ' + t12(m[4]) : '') : String(T.next)) + '.', '');
-    } else add('appointment', L9, 'missing', 'No appointment is booked. Book it on the calendar.', calUrl);
+    else if (T.next) add('appointment', L9, 'ok', 'Next appointment: ' + dayTime(T.next) + '.', '');
+    // Program group sessions are on the calendar, but nobody has booked this patient a visit of their own.
+    else if (T.nextGroup) add('appointment', L9, 'warn', 'Group sessions are on the calendar (next: ' + dayTime(T.nextGroup) + '). No one-to-one appointment is booked.', calUrl);
+    else add('appointment', L9, 'missing', 'No appointment is booked. Book it on the calendar.', calUrl);
 
     return out;
   }
@@ -1494,40 +1537,59 @@ var DCH = (function () {
   var vis = function (w, el) { return el && w.getComputedStyle(el).display !== 'none' && w.getComputedStyle(el).visibility !== 'hidden' && (el.offsetWidth || el.offsetHeight || el.getClientRects().length); };
   var href = function (w) { try { return w.location.pathname + w.location.search; } catch (e) { return ''; } };
 
-  // The LightningStep review and approval steps after Save on an admission
+  // The LightningStep review and approval steps after Save on an admission.
+  // Seen live (6 Dec 2026, signed in as Director of Operations): Save, "Approve change", the approval box and
+  // CONFIRM all went through, and the discharge was saved.
+  // Returns 'left' when the frame has left the edit page (LightningStep took the save and moved on), and
+  // 'unsure' when it is still on the edit page after all the waiting. Neither is proof: the caller looks at
+  // the admissions list, and that decides. It never says "the save failed" by itself.
   // TODO(live): LS Forms was built for the clinician's sign-in. Check under the office manager's sign-in that
   // the approval box opens for her own discharge. If LightningStep sends the change to someone else to approve
-  // instead, this stops with "The approval box didn't open" after the request has already been sent.
-  async function approveFlow(w, reason, log) {
-    var $ = w.jQuery, d = w.document;
+  // instead, the approval box does not open here. The panel then looks at the admissions list before it says
+  // anything, and ends on "LightningStep didn't confirm the discharge".
+  async function approveFlow(w, reason, log, editPath) {
+    // Everything is looked up afresh in the frame's CURRENT page, every time. A document or a jQuery kept from
+    // before the frame moved on is stale: it is never read, and nothing in it is trusted. None of these throws.
+    var gone = function () { return leftPage(w, editPath); };
+    var one = function (sel) { try { return w.document.querySelector(sel); } catch (e) { return null; } };
+    var all = function (sel) { try { return [].slice.call(w.document.querySelectorAll(sel)); } catch (e) { return []; } };
+    var shown = function (el) { try { return !!(el && vis(w, el)); } catch (e) { return false; } };
     for (var k = 0; k < 60; k++) {
       await sleep(500);
-      if (/\/inquiry\/show\/\d+/.test(href(w))) return 'saved';
-      var ap = [].find.call(d.querySelectorAll('button,a'), function (b) { return /approve change/i.test(b.textContent) && vis(w, b); });
+      if (gone()) return 'left';
+      var ap = all('button,a').filter(function (b) { return /approve change/i.test(b.textContent) && shown(b); })[0];
       if (ap) { log('Approving the change'); press(ap, 'Discharge: approve the change'); break; }
-      if (vis(w, d.getElementById('approvalReason'))) break;
-      var err = [].find.call(d.querySelectorAll('.alert-danger,.help-block'), function (e) { return vis(w, e) && strip(e.textContent).length > 3; });
+      if (shown(one('#approvalReason'))) break;
+      var err = all('.alert-danger,.help-block').filter(function (e) { return shown(e) && strip(e.textContent).length > 3; })[0];
       if (err && k > 6) throw new Error('LightningStep said: ' + strip(err.textContent).slice(0, 200));
     }
-    if (/\/inquiry\/show\/\d+/.test(href(w))) return 'saved';
+    if (gone()) return 'left';
     // approval modal
-    for (var k2 = 0; k2 < 30 && !vis(w, d.getElementById('approvalReason')); k2++) await sleep(300);
+    for (var k2 = 0; k2 < 30 && !gone() && !shown(one('#approvalReason')); k2++) await sleep(300);
     await sleep(800);
-    var yes = d.getElementById('approvalYes');
-    if (!yes) throw new Error('The approval box didn\'t open.');
-    if (!yes.checked) { var lab = d.querySelector('label[for="approvalYes"]'); if (lab) lab.click(); if (!yes.checked) { yes.checked = true; $(yes).trigger('change'); } }
+    if (gone()) return 'left';
+    var yes = one('#approvalYes'), jq = w.jQuery, okBtn = one('#approvalButton');
+    if (!yes || !okBtn) throw new Error('The approval box didn\'t open.');
+    if (!yes.checked) { var lab = one('label[for="approvalYes"]'); if (lab) lab.click(); if (!yes.checked) { yes.checked = true; jq(yes).trigger('change'); } }
     if (!yes.checked) throw new Error('Couldn\'t tick "update the affected items".');
-    $('#approvalReason').val(reason).trigger('input').trigger('change');
-    press(d.getElementById('approvalButton'), 'Discharge: confirm the approval box');
+    jq('#approvalReason').val(reason).trigger('input').trigger('change');
+    press(okBtn, 'Discharge: confirm the approval box');
     // SweetAlert: type CONFIRM
     for (var k3 = 0; k3 < 30; k3++) {
       await sleep(400);
-      var inp = d.querySelector('.swal2-input');
-      if (inp && vis(w, inp)) { inp.value = 'CONFIRM'; inp.dispatchEvent(new w.Event('input', { bubbles: true })); await sleep(300); press(d.querySelector('.swal2-confirm'), 'Discharge: type CONFIRM and save'); break; }
-      if (/\/inquiry\/show\/\d+/.test(href(w))) return 'saved';
+      if (gone()) return 'left';
+      var inp = one('.swal2-input');
+      if (inp && shown(inp)) {
+        inp.value = 'CONFIRM'; inp.dispatchEvent(new w.Event('input', { bubbles: true })); await sleep(300);
+        if (gone()) return 'left';
+        var sure = one('.swal2-confirm');
+        if (!sure) throw new Error('The CONFIRM box closed before it could be confirmed.');
+        press(sure, 'Discharge: type CONFIRM and save'); break;
+      }
     }
-    for (var k4 = 0; k4 < 60; k4++) { await sleep(500); if (/\/inquiry\/show\/\d+/.test(href(w))) return 'saved'; }
-    throw new Error('The change didn\'t finish saving. Check the Admissions tab before trying again.');
+    for (var k4 = 0; k4 < 60; k4++) { await sleep(500); if (gone()) return 'left'; }
+    // Still on the edit page. The save may have gone through all the same: the admissions list will tell.
+    return 'unsure';
   }
 
   // Who is this chart?
@@ -1547,7 +1609,11 @@ var DCH = (function () {
     var cur = (adm.data || []).find(function (a) { return /admitted/i.test(strip(a.status)); });
     if (!cur) throw new Error('Couldn\'t find an open admission for this patient.');
     var nm = String(row.lnamefname || '').split('|');
-    return { cid: cid, inq: inq, adm: String(cur.id), program: strip(row.pgmname), payer: strip(row.payor), name: (nm[1] || '') + ' ' + (nm[0] || ''), short: (nm[1] || '').replace(/^./, function (c) { return c.toUpperCase(); }) + ' ' + (nm[0] || '').slice(0, 1).toUpperCase() + '.', since: row.datepgmadmission || '', admDate: String(cur.datetimeadmission || '') };
+    // The census can hand the name over all in lower case (seen live, 6 Dec 2026). For the screen it is
+    // put in title case. A name that already has both capitals and small letters is left as it was typed.
+    var asTyped = function (x) { x = strip(x); return /[a-z]/.test(x) && /[A-Z]/.test(x) ? x : tc(x); };
+    var first = asTyped(nm[1]), last = asTyped(nm[0]);
+    return { cid: cid, inq: inq, adm: String(cur.id), program: strip(row.pgmname), payer: strip(row.payor), name: (first + ' ' + last).trim(), short: first + ' ' + last.slice(0, 1).toUpperCase() + '.', since: row.datepgmadmission || '', admDate: String(cur.datetimeadmission || '') };
   }
 
   // ---------------- Discharge ----------------
@@ -1565,7 +1631,7 @@ var DCH = (function () {
     var now = CT();
     box('Discharge ' + P.short, '<p style="margin:6px 0">' + esc(P.name) + ' is in <b>' + esc(P.program) + '</b>' + (P.payer ? ' (' + esc(P.payer) + ')' : '') + '.</p>' +
       '<p style="margin:10px 0 4px"><b>Why are they leaving?</b></p>' +
-      Object.keys(DC).map(function (k) { return '<label style="display:block;margin:4px 0"><input type="radio" name="chot-dc-why" value="' + k + '"> ' + esc(DC[k].label) + '</label>'; }).join('') +
+      Object.keys(DC).map(function (k) { return '<label style="display:block;margin:4px 0;color:#111;font-weight:400;opacity:1"><input type="radio" name="chot-dc-why" value="' + k + '"> ' + esc(DC[k].label) + '</label>'; }).join('') +
       '<p style="margin:10px 0 4px"><b>When did they leave?</b> <input id="chot-dc-d" type="date" value="' + now.date + '"> <input id="chot-dc-t" type="time" value="' + now.time + '"></p>' +
       '<div style="font-size:13px;color:#555">"Last night" means 8:00 PM, "this morning" 9:00 AM. Use the last day they were here.</div>' +
       '<p style="margin:10px 0 4px"><b>What happened</b> (one line, it goes in the discharge reason)</p><input id="chot-dc-r" style="width:100%;box-sizing:border-box;padding:6px" placeholder="e.g. Left after group, told staff she was going home">' +
@@ -1587,7 +1653,9 @@ var DCH = (function () {
       if (later.length) { lg.innerHTML = '<span style="color:#b91c1c">Stopped. ' + esc(P.short) + ' has attendance marked after the discharge date (' + later.join(', ') + '). Check the date, or ask Mendy.</span>'; return; }
       if (!confirm((practiceOn() ? 'PRACTICE RUN. Nothing will be saved.\n\n' : '') + 'Discharge ' + P.name + ' on ' + mdy(dd) + ' at ' + t12(tt) + ' (' + DC[why].label + ')? This can\'t be undone here.')) return;
       state.running = true; $id('chot-dc-go').disabled = true;
-      var fr;
+      // `pressed` turns true the moment LightningStep's Save has really been clicked. From then on the discharge
+      // may have gone through whatever happens next, so nothing is said until the admissions list has been read.
+      var fr, pressed = false, trouble = null;
       try {
         lg.textContent = 'Opening the admission...';
         fr = await frame('/admission/' + P.adm + '/edit');
@@ -1603,27 +1671,45 @@ var DCH = (function () {
         if (chk.date !== dd || chk.time.slice(0, 5) !== tt || chk.type !== DC[why].type || chk.code !== DC[why].code || chk.follow) throw new Error('The form didn\'t take the values (' + JSON.stringify(chk) + '). Nothing was saved.');
         lg.textContent = 'Saving the discharge...';
         press(d.getElementById('btnsubmit'), 'Discharge: save the discharge');
-        await approveFlow(w, 'Discharge entered with ' + TOOL + ': ' + rr, function (m) { lg.textContent = m + '...'; });
-        fr.remove();
-        var adm = await post('/admission/getadmissionsdatatable', { inquiry_id: P.inq, client_id: P.cid, profile: 'client', draw: 1 });
-        var row = (adm.data || []).find(function (a) { return String(a.id) === P.adm; });
-        var ok = row && /discharg/i.test(strip(row.status));
-        state.running = false;
-        lg.innerHTML = ok ? '<div style="background:#f0fdf4;border:2px solid #166534;border-radius:8px;padding:10px"><b>Done.</b> ' + esc(P.short) + ' is discharged as of ' + mdy(dd) + ' at ' + esc(t12(tt)) + ' (' + esc(DC[why].label) + ').<br>Unity Living: tell Jason the discharge date if they live there.</div>'
-          : '<span style="color:#b91c1c">Saved, but the Admissions tab doesn\'t show Discharged yet. Check it before doing anything else.</span>';
+        pressed = true;
+        await approveFlow(w, 'Discharge entered with ' + TOOL + ': ' + rr, function (m) { lg.textContent = m + '...'; }, '/admission/' + P.adm + '/edit');
       } catch (e) {
-        state.running = false; try { if (fr) fr.remove(); } catch (x) {}
-        if (e && e.practice) {
-          // Practice mode: the form was filled in and checked in a hidden frame, then thrown away.
-          // TODO(live): confirm that opening /admission/<id>/edit, picking Discharged and filling the fields
-          // WITHOUT clicking Save changes nothing in LightningStep (no row in the admission's Activity History).
-          // Until that is checked, practise Discharge on a Demo patient only.
-          $id('chot-dc-go').disabled = false;
-          lg.innerHTML = '<div style="background:#fffbeb;border:2px solid #d97706;border-radius:8px;padding:10px"><b>Practice run finished. Nothing was saved.</b> ' + esc(P.short) + ' is still admitted.<br>A real run saves the discharge for ' + mdy(dd) + ' at ' + esc(t12(tt)) + ' (' + esc(DC[why].label) + ').</div>';
+        if (!pressed) {
+          // Before Save: nothing was sent.
+          state.running = false; try { if (fr) fr.remove(); } catch (x) {}
+          if (e && e.practice) {
+            // Practice mode: the form was filled in and checked in a hidden frame, then thrown away.
+            // TODO(live): confirm that opening /admission/<id>/edit, picking Discharged and filling the fields
+            // WITHOUT clicking Save changes nothing in LightningStep (no row in the admission's Activity History).
+            // Until that is checked, practise Discharge on a Demo patient only.
+            $id('chot-dc-go').disabled = false;
+            lg.innerHTML = '<div style="background:#fffbeb;border:2px solid #d97706;border-radius:8px;padding:10px"><b>Practice run finished. Nothing was saved.</b> ' + esc(P.short) + ' is still admitted.<br>A real run saves the discharge for ' + mdy(dd) + ' at ' + esc(t12(tt)) + ' (' + esc(DC[why].label) + ').</div>';
+            return;
+          }
+          lg.innerHTML = '<div style="background:#fef2f2;border:2px solid #b91c1c;border-radius:8px;padding:10px"><b>Stopped.</b> ' + esc(e.message) + '<br>Check the Admissions tab before trying again.</div>';
           return;
         }
-        lg.innerHTML = '<div style="background:#fef2f2;border:2px solid #b91c1c;border-radius:8px;padding:10px"><b>Stopped.</b> ' + esc(e.message) + '<br>Check the Admissions tab before trying again.</div>';
+        // After Save: the save may have worked all the same. Keep what went wrong, and look before saying anything.
+        trouble = e;
       }
+      // What decides is LightningStep's own admissions list, not where the frame ended up: up to 10 reads,
+      // 1.5 seconds apart, until this admission says Discharged. The frame stays until then, so a save that is
+      // still on its way is not cut off.
+      lg.textContent = 'Checking that LightningStep shows the discharge...';
+      var ok = false;
+      for (var n = 0; n < 10 && !ok; n++) {
+        if (n) await sleep(1500);
+        try {
+          var adm = await post('/admission/getadmissionsdatatable', { inquiry_id: P.inq, client_id: P.cid, profile: 'client', draw: 1 });
+          var row = (adm.data || []).find(function (a) { return String(a.id) === P.adm; });
+          ok = !!(row && /discharg/i.test(strip(row.status)));
+        } catch (x) {}
+      }
+      try { if (fr) fr.remove(); } catch (x) {}
+      state.running = false;
+      lg.innerHTML = ok ? '<div style="background:#f0fdf4;border:2px solid #166534;border-radius:8px;padding:10px"><b>Done.</b> ' + esc(P.short) + ' is discharged as of ' + mdy(dd) + ' at ' + esc(t12(tt)) + ' (' + esc(DC[why].label) + ').<br>Unity Living: tell Jason the discharge date if they live there.</div>'
+        : '<div style="background:#fef2f2;border:2px solid #b91c1c;border-radius:8px;padding:10px"><b>LightningStep didn\'t confirm the discharge.</b> Open the Admissions tab and look before you try again.' +
+          (trouble && trouble.message ? '<div style="margin-top:6px;font-size:13px;color:#555">What the tool saw: ' + esc(trouble.message) + '</div>' : '') + '</div>';
     };
   }
 
@@ -1637,7 +1723,8 @@ var DCH = (function () {
 // one of the list POSTs in READ_ONLY_POST. When a read fails, or the answer does
 // not look as expected, the reader returns { unknown: true } and the panel shows
 // "Couldn't check". The pages and lists were seen on the live site on 5 Dec 2026
-// (read only, on a test chart, signed in as Director of Operations).
+// (read only, on a test chart, signed in as Director of Operations), and again
+// on a demo chart on 6 Dec 2026, which is where 0.1.2's three fixes come from.
 // TODO(live): these reads were only tried under the Director of Operations sign-in. Run Chart check once under
 // the office manager's OWN sign-in and compare each row with the chart: the chart page (payer table, emergency
 // box), /payor/<id>, the diagnosis list, the consent list and the appointments list. A sign-in without one of
@@ -1746,7 +1833,7 @@ var CK = (function () {
       var trs = [].slice.call(w.document.querySelectorAll('#taballergies table tbody tr'));
       if (!trs.length) return { unknown: true };
       var rows = trs.filter(function (tr) { return !/No allergies to display/i.test(tr.textContent); }).map(function (tr) { return tr.textContent.replace(/\s+/g, ' ').trim(); });
-      // TODO(live): confirm that a saved "NKDA" row shows the letters NKDA (or "No known") in this table.
+      // Seen live (6 Dec 2026): a saved NKDA allergy shows in this table as a row that reads NKDA.
       return { count: rows.length, nkda: rows.some(function (t) { return /\bNKDA\b|no known/i.test(t); }) };
     } finally { try { if (fr) fr.remove(); } catch (e) {} }
   }
@@ -1757,12 +1844,14 @@ var CK = (function () {
     return html ? parseEmergency(html) : { unknown: true };
   }
 
-  // readDiagnosis: the chart's diagnosis list. Only "is there an active primary one" is kept.
+  // readDiagnosis: the diagnosis list of the open admission's episode. The id in the address is the EPISODE
+  // id (readAdmission finds it), and clientId rides along. With a client id in the address LightningStep sends
+  // another patient's rows, so without both ids this says "unknown", and pickPrimaryDiagnosis() checks that
+  // every row that comes back is this patient's. Only "is there an active primary one" is kept.
   async function readDiagnosis(ctx) {
-    if (!ctx.clientId) return { unknown: true };
-    var id = encodeURIComponent(ctx.clientId);
-    var res = await chotFetch('/clientdx/profile/records/' + id + '?clientId=' + id, { credentials: 'same-origin', headers: JSON_H });
-    return res.ok ? pickPrimaryDiagnosis(await res.json()) : { unknown: true };
+    if (!ctx.clientId || !ctx.episodeId) return { unknown: true };
+    var res = await chotFetch('/clientdx/profile/records/' + encodeURIComponent(ctx.episodeId) + '?clientId=' + encodeURIComponent(ctx.clientId), { credentials: 'same-origin', headers: JSON_H });
+    return res.ok ? pickPrimaryDiagnosis(await res.json(), ctx.clientId) : { unknown: true };
   }
 
   // readConsents: the list of consents on the chart. LightningStep sends no rows at all when the episode id
@@ -1774,11 +1863,29 @@ var CK = (function () {
     return j && !j.practice ? parseConsents(j) : { unknown: true };
   }
 
-  // readAppointments: this person's upcoming appointments. ("timeframe=past" also works; "future" is refused.)
+  // readAppointments: this person's upcoming calendar entries, ten at a time. ("timeframe=past" also works;
+  // "future" is refused.) A patient in a program has a group session on most days, so the first ten rows can
+  // all be group sessions. It reads the next page only while no one-to-one appointment has been found and the
+  // list says it has more rows, and never more than APPT_PAGES pages.
+  // TODO(live): only page=1 of this list was seen live. Check on a patient with more than ten upcoming calendar
+  // entries that page=2 answers with the NEXT ten rows (not the same ten, and not an error).
+  var APPT_PAGES = 5;
   async function readAppointments(ctx) {
     if (!ctx.inquiryId) return { unknown: true };
-    var res = await chotFetch('/api/v1/inquiries/' + encodeURIComponent(ctx.inquiryId) + '/appointments?timeframe=upcoming&page=1&per_page=10', { credentials: 'same-origin', headers: { 'Accept': 'application/json' } });
-    return res.ok ? pickNextAppointment(await res.json(), nowCentral()) : { unknown: true };
+    var rows = [], out = { unknown: true };
+    for (var page = 1; page <= APPT_PAGES; page++) {
+      var j = null;
+      try {
+        var res = await chotFetch('/api/v1/inquiries/' + encodeURIComponent(ctx.inquiryId) + '/appointments?timeframe=upcoming&page=' + page + '&per_page=10', { credentials: 'same-origin', headers: { 'Accept': 'application/json' } });
+        if (res.ok) j = await res.json();
+      } catch (e) {}
+      if (!j || !Array.isArray(j.data)) break; // this page did not come: go by the pages that did
+      rows = rows.concat(j.data);
+      var total = j.meta ? Number(j.meta.total) || 0 : 0;
+      out = pickNextAppointment({ data: rows, meta: { total: total } }, nowCentral());
+      if (out.next || !j.data.length || rows.length >= total) break;
+    }
+    return out;
   }
 
   // readAdmission runs first, because the others need the ids it finds. The rest run side by side.
@@ -1857,6 +1964,7 @@ var CK = (function () {
         evaluateChart: evaluateChart, pdfText: pdfText,
         parsePayerRows: parsePayerRows, parsePayerView: parsePayerView, parseEmergency: parseEmergency,
         pickPrimaryDiagnosis: pickPrimaryDiagnosis, parseConsents: parseConsents, pickNextAppointment: pickNextAppointment,
+        leftPage: leftPage,
         practiceOn: practiceOn, guard: guard, isWrite: isWrite, savesWhenOpened: savesWhenOpened, fieldNames: fieldNames, chotFetch: chotFetch, press: press, guardOpen: guardOpen
       };
     }

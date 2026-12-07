@@ -94,7 +94,9 @@ const ATTENDED = [
 ];
 const SESSION_HTML = '<tr id="mainrow901"><td><input type="radio" name="attendancetype901" data-client_id="901" data-inquiry_id="1901" value="1"></td><script> var at = "1"; var cid = "901"; </script><td><a href="/client/index/901?section=notes"> </a></td><td><a href="/client/index/901?section=notes"> Checked, Carl </a></td><td><button type="button" disabled="disabled" id="btnpart901" data-note_id="7001" class="btn">P</button></td></tr>' +
   '<tr id="mainrow902"><td><input type="radio" name="attendancetype902" data-client_id="902" data-inquiry_id="1902" value="1"></td><script> var at = "0"; var cid = "902"; </script><td><a href="/client/index/902?section=notes"> Testperson, Demo </a></td><td><button type="button" id="btnpart902" data-note_id="0">P</button></td></tr>' +
-  '<tr id="mainrow903"><script> var at = "2"; var cid = "903"; </script><td><a href="/client/index/903?section=notes"> Gone, Gary </a></td><td><button id="btnpart903" data-note_id="7003">P</button></td></tr>';
+  '<tr id="mainrow903"><script> var at = "2"; var cid = "903"; </script><td><a href="/client/index/903?section=notes"> Gone, Gary </a></td><td><button id="btnpart903" data-note_id="7003">P</button></td></tr>' +
+  // after a mark the page holds the note id in a hidden input and the Participation button has none (seen 7 Dec 2026)
+  '<tr id="mainrow904"><td><input type="radio" name="attendancetype904" data-client_id="904" data-inquiry_id="1904" value="1"></td><script> var at = "1"; var cid = "904"; </script><td><a href="/client/index/904?section=notes"> Marked, Mia </a></td><td><input type="hidden" id="note_id904" name="note_id" value="7004"><button type="button" id="btnpart904" class="btn">P</button><ul><li><a href="#" class="markparticipation" id="participation7004" data-note_id="7004" data-session_id="1" data-client_id="904">A</a></li></ul></td></tr>';
 
 test('attNameKey matches the same person in every LightningStep name format', () => {
   assert.strictEqual(T.attNameKey('Testperson, Demo'), 'demo|testperson');
@@ -125,7 +127,7 @@ test('pickSessions keeps the location\'s PHP and IOP sessions', () => {
 
 test('parseSessionRoster reads each person\'s mark, note and ids', () => {
   const r = T.parseSessionRoster(SESSION_HTML);
-  assert.deepStrictEqual(r.map(x => [x.clientId, x.inquiryId, x.name, x.mark, x.noteId]), [[901, 1901, 'Checked, Carl', 1, 7001], [902, 1902, 'Testperson, Demo', 0, 0], [903, 0, 'Gone, Gary', 2, 7003]]);
+  assert.deepStrictEqual(r.map(x => [x.clientId, x.inquiryId, x.name, x.mark, x.noteId]), [[901, 1901, 'Checked, Carl', 1, 7001], [902, 1902, 'Testperson, Demo', 0, 0], [903, 0, 'Gone, Gary', 2, 7003], [904, 1904, 'Marked, Mia', 1, 7004]]);
 });
 
 test('joinAttendance joins the census and the group list by name, per program', () => {

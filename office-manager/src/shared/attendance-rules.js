@@ -68,7 +68,9 @@
       var nm = '', a, reA = new RegExp('<a href="/client/index/' + cid + '\\?section=notes">([^<]*)</a>', 'g');
       while ((a = reA.exec(html))) { if (attStrip(a[1])) { nm = attStrip(a[1]); break; } }
       var inq = (html.match(new RegExp('data-client_id="' + cid + '" data-inquiry_id="(\\d+)"')) || [])[1] || '';
-      var note = (html.match(new RegExp('id="btnpart' + cid + '"[^>]*data-note_id="(\\d+)"')) || html.match(new RegExp('btngoedit' + cid + '"[^>]*data-note_id="(\\d+)"')) || [])[1] || '0';
+      // The note's id: once a note exists the page has <input type="hidden" id="note_id<client>" name="note_id" value="<note>">
+      // and the Participation button loses its data-note_id (seen 7 Dec 2026 after a mark); before that, btnpart<client> carries it (0).
+      var note = (html.match(new RegExp('id="note_id' + cid + '"[^>]*value="(\\d+)"')) || html.match(new RegExp('data-note_id="(\\d+)"[^>]*data-client_id="' + cid + '"')) || html.match(new RegExp('id="btnpart' + cid + '"[^>]*data-note_id="(\\d+)"')) || html.match(new RegExp('btngoedit' + cid + '"[^>]*data-note_id="(\\d+)"')) || [])[1] || '0';
       out.push({ clientId: Number(cid), inquiryId: Number(inq) || 0, name: nm, mark: Number(m[1]), noteId: Number(note) || 0 });
     }
     return out;

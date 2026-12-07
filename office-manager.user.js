@@ -2562,7 +2562,9 @@ var INS = (function () {
       (f.ver ? '' : '<div style="margin-top:4px">The insurance is not verified yet. When the VOB is done, open it on the chart and mark it Verified.</div>') +
       // 0.2.1: the chart's Scanned Documents page (External Documents), /exdoc/index/<inquiry>/0/<episode>.
       // Seen 6 Dec 2026: it opens with Single Upload and the category Insurance. Opening it saves nothing.
-      '<div style="margin-top:8px">Upload the new card: Scanned Documents, category Insurance.' + (epi ? ' <a href="/exdoc/index/' + esc(String(inq)) + '/0/' + esc(String(epi)) + '" target="_blank" rel="noopener">Open Scanned Documents</a>' : '') + '</div>' +
+      // Run live 6 Dec 2026 (Demo Tamaracheck, inquiry 1334): the link opened /exdoc/index/1334/0/1012 in a new tab.
+      // LightningStep's own styles made a plain link look like text, so it has its own colour and underline.
+      '<div style="margin-top:8px">Upload the new card: Scanned Documents, category Insurance.' + (epi ? ' <a href="/exdoc/index/' + esc(String(inq)) + '/0/' + esc(String(epi)) + '" target="_blank" rel="noopener" style="color:#0e7490;text-decoration:underline;font-weight:600">Open Scanned Documents</a>' : '') + '</div>' +
       '<div style="margin-top:10px;padding-top:8px;border-top:1px solid #86efac"><b>Message for the VOB chat</b> <button type="button" id="chot-ins-copy" style="margin-left:8px;padding:4px 14px;border-radius:6px;border:0;background:#0e7490;color:#fff;font-weight:600;cursor:pointer">Copy</button>' +
       '<textarea id="chot-ins-msg" readonly rows="9" style="display:block;width:100%;box-sizing:border-box;margin-top:6px;font:13px ui-monospace,Consolas,monospace;border:1px solid #bbb;border-radius:6px;padding:6px;background:#fff;color:#111">' + esc(msg) + '</textarea>' +
       '<div style="color:#555;font-size:13px;margin-top:4px">Click Copy, then paste it in the VOB chat in Teams.</div></div></div>');

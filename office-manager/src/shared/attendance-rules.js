@@ -93,3 +93,12 @@
     rows.sort(function (a, b) { return a.name.toLowerCase() < b.name.toLowerCase() ? -1 : a.name.toLowerCase() > b.name.toLowerCase() ? 1 : 0; });
     return rows;
   }
+  // A past day is only safe to mark when the patient's newest admission had already started by then. LightningStep
+  // files a new group note on the patient's CURRENT admission (seen 3 Dec 2026: Nickolas C.'s October notes landed on
+  // his November admission), so a day from an earlier admission would get its note on the wrong one.
+  // rows: /admission/getadmissionsdatatable's data (dateadmission 'YYYY-MM-DD', status). Returns the later start date, or ''.
+  function admissionStartedAfter(rows, day) {
+    var later = (rows || []).filter(function (a) { return !/error/i.test(attStrip(a.status)) && /^\d{4}-\d{2}-\d{2}/.test(String(a.dateadmission || '')) && String(a.dateadmission).slice(0, 10) > day; })
+      .map(function (a) { return String(a.dateadmission).slice(0, 10); }).sort();
+    return later.length ? later[later.length - 1] : '';
+  }

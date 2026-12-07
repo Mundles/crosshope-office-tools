@@ -88,9 +88,11 @@ var ATT = (function () {
     else if (r.attended) {
       status = '<b style="color:#15803d">Checked in</b>' + (r.charged ? ' <span style="background:#fee2e2;color:#991b1b;border-radius:4px;padding:1px 6px;font-size:12px">Billed</span>' : '');
       if (!r.charged && r.mark !== 1) action = '<button type="button" data-undo="' + r.censusId + '" data-p="' + p + '" style="padding:5px 12px;border-radius:6px;border:1px solid #b91c1c;background:#fff;color:#b91c1c;cursor:pointer">Undo</button>';
+    } else if (r.mark === 2 || r.mark === 3) {
+      status = '<span style="color:#b45309">Marked absent in group</span>';
     } else {
       status = '<span style="color:#555">Not checked in</span>';
-      action = '<button type="button" data-in="' + r.censusId + '" data-p="' + p + '" style="padding:6px 14px;border-radius:6px;border:0;background:' + COLOR + ';color:#fff;font-weight:600;cursor:pointer">Check in</button>';
+      if (state.date === todayCT()) action = '<button type="button" data-in="' + r.censusId + '" data-p="' + p + '" style="padding:6px 14px;border-radius:6px;border:0;background:' + COLOR + ';color:#fff;font-weight:600;cursor:pointer">Check in</button>';
     }
     return '<tr style="border-top:1px solid #e5e7eb"><td style="padding:6px 4px">' + esc(r.short) + '</td><td style="padding:6px 4px">' + status + '</td><td style="padding:6px 4px">' + group + '</td><td style="padding:6px 4px;text-align:right">' + action + '</td></tr>';
   }
@@ -124,6 +126,10 @@ var ATT = (function () {
     state.running = true;
     try {
       if (kind === 'in') {
+        // 0.4.0: check-in is for today only, and never on top of an absence Connie marked: that would make an absent day
+        // billable. Earlier days can be looked at and undone.
+        if (state.date !== todayCT()) { state.msg = 'Check in is for today only. For an earlier day, ask Connie or Mendy.'; draw(); return; }
+        if (r.mark === 2 || r.mark === 3) { state.msg = 'Connie marked ' + esc(r.short) + ' absent in group that day. Ask Connie before checking them in.'; draw(); return; }
         var a = await send('POST', '/attendance/markattended', { census_id: r.censusId, service_id: r.serviceId || ATT_PROGRAMS[p].service }, 'Check in ' + p);
         if (a.practice) { await refresh('Practice mode: ' + esc(r.short) + ' was not checked in.'); return; }
         if (!a.ok) { await refresh('<span style="color:#b91c1c">LightningStep didn\'t take the check-in for ' + esc(r.short) + ' (' + a.status + '). Nothing else was changed.</span>'); return; }
@@ -166,7 +172,7 @@ var ATT = (function () {
     b.innerHTML = '<div style="display:flex;justify-content:space-between;align-items:center"><b style="font-size:18px">Attendance (check in)</b><span><button type="button" id="chot-att-again" style="border:1px solid #ccc;background:#fff;border-radius:6px;padding:4px 10px;cursor:pointer;margin-right:6px">Check again</button><button type="button" id="chot-att-x" style="font-size:22px;border:0;background:none;cursor:pointer" title="Close">&times;</button></span></div>' +
       '<div style="margin-top:6px">Day: <input type="date" id="chot-att-date" max="' + state.date + '" value="' + state.date + '" style="font-size:15px;padding:3px 6px"></div>' +
       '<div id="chot-att-body"></div>' +
-      '<div style="margin-top:12px;color:#555;font-size:13px">Check in marks the patient\'s PHP or IOP day attended in LightningStep (the census and the attendance the biller sees) and puts them on the group list if they\'re missing. It doesn\'t mark the group or write a note: Connie marks Present in her group and writes the note.</div>';
+      '<div style="margin-top:12px;color:#555;font-size:13px">Check in is for today. Earlier days show what was marked, and a check-in can be undone. Check in marks the patient\'s PHP or IOP day attended in LightningStep (the census and the attendance the biller sees) and puts them on the group list if they\'re missing. It doesn\'t mark the group or write a note: Connie marks Present in her group and writes the note.</div>';
     document.body.appendChild(b);
     $id('chot-att-x').onclick = function () { if (state.running) { alert('Still working. Please wait until it finishes.'); return; } b.remove(); };
     $id('chot-att-again').onclick = function () { if (!state.running) refresh(''); };

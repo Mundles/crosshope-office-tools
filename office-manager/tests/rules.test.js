@@ -143,3 +143,15 @@ test('joinAttendance joins the census and the group list by name, per program', 
   assert.ok(!by['Alex S.'], 'PHP people are not in the IOP list');
   assert.ok(!by['Home N.'], 'Gaba/Springs is never in the list');
 });
+
+test('admissionStartedAfter: a past day is refused when a newer admission started after it', () => {
+  const rows = [
+    { id: 900, dateadmission: '2026-09-23', status: '<span>Transfer</span>' },
+    { id: 990, dateadmission: '2026-11-23', status: 'Admitted' },
+    { id: 991, dateadmission: '2026-12-05', status: 'Entered in Error' }
+  ];
+  assert.strictEqual(T.admissionStartedAfter(rows, '2026-10-05'), '2026-11-23');
+  assert.strictEqual(T.admissionStartedAfter(rows, '2026-11-23'), '');
+  assert.strictEqual(T.admissionStartedAfter(rows, '2026-12-01'), '', 'an admission entered in error does not count');
+  assert.strictEqual(T.admissionStartedAfter([], '2026-12-01'), '');
+});

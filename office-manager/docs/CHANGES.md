@@ -6,7 +6,7 @@
 - No Check in for a patient Connie marked **absent** in group that day ("Marked absent in group"): checking them in would make an absent day billable.
 - Found while checking every place attendance touches (census, attendance row, group list, group note, the charge's admission and provider). The rows the button makes carry the same admission, episode, program and service as the rows Connie's group marks make.
 
-## 0.4.0 (7 Dec 2026, about 4:30 PM ET): Attendance
+## 0.4.0 (7 Dec 2026, 4:01 PM ET): Attendance
 
 New button
 - **Attendance** (on every page, green). The PHP and IOP patients on the census for a day (today unless she picks another day), each with **Check in** or **Undo**, and what Connie has marked in the group.

@@ -2177,6 +2177,9 @@ var CK = (function () {
         var ep = open ? strip(open.episode_id) : '';
         out.openAdmission = !!open;
         out.episodeId = ctx.episodeId = /^\d+$/.test(ep) ? ep : '';
+        // 0.3.0: every episode on the chart (newest first, at most 5). Consents follow the episode they were made in,
+        // so a patient moved from PHP to IOP (a new episode) can have signed consents on the earlier one.
+        ctx.episodeIds = uniq([ctx.episodeId].concat(adm.data.map(function (a) { return strip(a.episode_id); }))).filter(function (x) { return /^\d+$/.test(x); }).slice(0, 5);
       }
     } catch (e) {}
     return out;
@@ -2277,10 +2280,21 @@ var CK = (function () {
   // readConsents: the list of consents on the chart. LightningStep sends no rows at all when the episode id
   // is left out, so without the open admission's episode (readAdmission) this says "unknown", never "none".
   // The titles are only matched by the rules. They are never shown, logged or stored.
+  // 0.3.0: read for every episode on the chart (ctx.episodeIds), not only the open one, and joined. Seen 6 Dec 2026:
+  // one patient in IOP had all their consents on the earlier PHP episode. If any one read fails: unknown.
   async function readConsents(ctx) {
     if (!ctx.clientId || !ctx.inquiryId || !ctx.episodeId) return { unknown: true };
-    var j = await DCH.post('/listconsent/getconsents', { inquiry_id: ctx.inquiryId, clientId: ctx.clientId, episode_id: ctx.episodeId, filterByEntity: 1 });
-    return j && !j.practice ? parseConsents(j) : { unknown: true };
+    return consentsFor(ctx.inquiryId, ctx.clientId, ctx.episodeIds && ctx.episodeIds.length ? ctx.episodeIds : [ctx.episodeId]);
+  }
+  async function consentsFor(inq, cid, eps) {
+    var list = [];
+    for (var n = 0; n < eps.length; n++) {
+      var j = await DCH.post('/listconsent/getconsents', { inquiry_id: inq, clientId: cid, episode_id: eps[n], filterByEntity: 1 });
+      var got = j && !j.practice ? parseConsents(j) : { unknown: true };
+      if (got.unknown) return { unknown: true };
+      list = list.concat(got.list);
+    }
+    return { list: list };
   }
 
   // readAppointments: this person's upcoming calendar entries, ten at a time. ("timeframe=past" also works;
@@ -2367,7 +2381,7 @@ var CK = (function () {
     run();
   }
 
-  return { open: open, gather: gather, readAdmission: readAdmission, readPayers: readPayers, readPayerRows: readPayerRows, readContacts: readContacts, readAllergies: readAllergies, readDiagnosis: readDiagnosis, readConsents: readConsents, readAppointments: readAppointments };
+  return { open: open, gather: gather, consentsFor: consentsFor, readAdmission: readAdmission, readPayers: readPayers, readPayerRows: readPayerRows, readContacts: readContacts, readAllergies: readAllergies, readDiagnosis: readDiagnosis, readConsents: readConsents, readAppointments: readAppointments };
 })();
 
 // ---------- Insurance changed (0.2.0) ----------
@@ -3071,11 +3085,12 @@ var TODAY = (function () {
     }
     var consents = await safe(async function () {
       var adm = await DCH.post('/admission/getadmissionsdatatable', { inquiry_id: inq, client_id: cid, profile: 'client', draw: 1 });
-      var open = adm && Array.isArray(adm.data) ? adm.data.filter(function (a) { return /admitted/i.test(strip(a.status)); })[0] : null;
+      if (!adm || !Array.isArray(adm.data)) return { unknown: true };
+      var open = adm.data.filter(function (a) { return /admitted/i.test(strip(a.status)); })[0];
       var ep = open ? strip(open.episode_id) : '';
       if (!/^\d+$/.test(ep)) return { unknown: true };
-      var j = await DCH.post('/listconsent/getconsents', { inquiry_id: inq, clientId: cid, episode_id: ep, filterByEntity: 1 });
-      return j && !j.practice ? parseConsents(j) : { unknown: true };
+      var eps = uniq([ep].concat(adm.data.map(function (a) { return strip(a.episode_id); }))).filter(function (x) { return /^\d+$/.test(x); }).slice(0, 5);
+      return CK.consentsFor(inq, cid, eps);
     });
     var items = evaluateChart({ ids: { clientId: cid, inquiryId: inq }, admission: { admitted: true, program: strip(r.pgmname), since: strip(r.datepgmadmission), payerName: strip(r.payor), openAdmission: true }, payers: payers, contacts: contacts, allergies: { unknown: true }, diagnosis: { unknown: true }, consents: consents, appointments: { unknown: true } });
     var need = items.filter(function (it) { return WANT.indexOf(it.id) > -1 && it.status !== 'ok'; });
@@ -3135,15 +3150,30 @@ var TODAY = (function () {
     running = false;
   }
 
+  // Three columns: insurance, emergency contact, consents (the three consents in one cell). Insurance comes first in
+  // the sort: an insurance that is not verified holds up billing.
   function render(body, list) {
+    var part = function (p, ids) { return p.need.filter(function (x) { return ids.indexOf(x.id) > -1; }); };
+    var CONS = ['consent-roi', 'consent-financial', 'consent-telehealth'];
     var need = list.filter(function (p) { return p.need.length; });
-    need.sort(function (a, b) { var ma = a.need.filter(function (x) { return x.status === 'missing'; }).length, mb = b.need.filter(function (x) { return x.status === 'missing'; }).length; return mb - ma || a.name.localeCompare(b.name); });
-    var good = list.length - need.length;
-    var chip = function (it) { var red = it.status === 'missing'; return '<span style="display:inline-block;margin:2px 4px 2px 0;padding:2px 8px;border-radius:10px;font-size:13px;font-weight:600;background:' + (red ? '#fef2f2' : '#fffbeb') + ';color:' + (red ? '#b91c1c' : '#b45309') + ';border:1px solid ' + (red ? '#fca5a5' : '#fcd34d') + '">' + esc(tag(it)) + '</span>'; };
-    body.innerHTML = '<div style="font-weight:600;margin:4px 0 10px">' + list.length + ' patients admitted in the programs you ticked. ' + (need.length ? need.length + ' need something' : 'Nothing to fix') + ', ' + good + ' have everything on this list.</div>' +
-      (need.length ? '<table style="width:100%;border-collapse:collapse;font-size:14px"><tr>' + ['Patient', 'Program', 'What is missing'].map(function (h) { return '<th style="text-align:left;padding:4px 10px 4px 0;color:#555;font-weight:600">' + h + '</th>'; }).join('') + '</tr>' +
-        need.map(function (p) { return '<tr><td style="padding:6px 10px 6px 0;border-top:1px solid #e5e7eb;white-space:nowrap"><a href="/client/index/' + esc(p.cid) + '" style="color:' + COLOR + ';font-weight:600">' + esc(p.name) + '</a></td><td style="padding:6px 10px 6px 0;border-top:1px solid #e5e7eb">' + esc(p.program) + '</td><td style="padding:6px 0;border-top:1px solid #e5e7eb">' + p.need.map(chip).join('') + '</td></tr>'; }).join('') + '</table>' : '') +
-      '<div style="margin-top:8px;color:#555;font-size:13px">Red: missing. Amber: the tool could not tell, so open the chart and look.</div>';
+    var weight = function (p) { return (part(p, ['payer']).length ? 100 : 0) + (part(p, ['emergency-contact']).length ? 10 : 0) + part(p, CONS).length; };
+    need.sort(function (a, b) { return weight(b) - weight(a) || a.name.localeCompare(b.name); });
+    var count = function (ids) { return list.filter(function (p) { return part(p, ids).length; }).length; };
+    var chip = function (text, red) { return '<span style="display:inline-block;margin:2px 4px 2px 0;padding:2px 8px;border-radius:10px;font-size:13px;font-weight:600;background:' + (red ? '#fef2f2' : '#fffbeb') + ';color:' + (red ? '#b91c1c' : '#b45309') + ';border:1px solid ' + (red ? '#fca5a5' : '#fcd34d') + '">' + esc(text) + '</span>'; };
+    var okMark = '<span style="color:#166534;font-weight:600">OK</span>';
+    var cell = function (its) { return its.length ? its.map(function (it) { return chip(tag(it), it.status === 'missing'); }).join('') : okMark; };
+    var consCell = function (its) {
+      if (!its.length) return okMark;
+      var miss = its.filter(function (x) { return x.status === 'missing'; }).map(function (x) { return { 'consent-roi': 'ROI', 'consent-financial': 'Financial', 'consent-telehealth': 'Telehealth' }[x.id]; });
+      var look = its.filter(function (x) { return x.status !== 'missing'; });
+      return (miss.length ? chip(miss.join(', ') + ' not signed', true) : '') + look.map(function (it) { return chip(tag(it), false); }).join('');
+    };
+    var td = 'padding:6px 10px 6px 0;border-top:1px solid #e5e7eb;vertical-align:top';
+    body.innerHTML = '<div style="font-weight:600;margin:4px 0 4px">' + list.length + ' patients admitted in the programs you ticked. ' + (need.length ? need.length + ' need something.' : 'Nothing to fix.') + '</div>' +
+      '<div style="font-size:14px;color:#333;margin:0 0 10px">Insurance to fix: ' + count(['payer']) + '. No emergency contact: ' + count(['emergency-contact']) + '. Consents not signed: ' + count(CONS) + '.</div>' +
+      (need.length ? '<table style="width:100%;border-collapse:collapse;font-size:14px"><tr>' + ['Patient', 'Program', 'Insurance', 'Emergency contact', 'Consents'].map(function (h) { return '<th style="text-align:left;padding:4px 10px 4px 0;color:#555;font-weight:600">' + h + '</th>'; }).join('') + '</tr>' +
+        need.map(function (p) { return '<tr><td style="' + td + ';white-space:nowrap"><a href="/client/index/' + esc(p.cid) + '" style="color:' + COLOR + ';font-weight:600">' + esc(p.name) + '</a></td><td style="' + td + '">' + esc(p.program) + '</td><td style="' + td + '">' + cell(part(p, ['payer', 'x'])) + '</td><td style="' + td + '">' + cell(part(p, ['emergency-contact'])) + '</td><td style="' + td + '">' + consCell(part(p, CONS)) + '</td></tr>'; }).join('') + '</table>' : '') +
+      '<div style="margin-top:8px;color:#555;font-size:13px">Red: missing. Amber: the tool could not tell, so open the chart and look. Consents are read from the chart\'s Consents list, every episode.</div>';
   }
 
   return { open: open };

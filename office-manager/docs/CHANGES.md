@@ -16,6 +16,7 @@ Fixes
 - Chart check reads consents from every episode on the chart (a patient moved from PHP to IOP can have the signed consents on the earlier episode).
 - New patient and Insurance point to the new Verify insurance button when the insurance is saved NOT verified.
 - Help lists the new buttons and where their training is.
+- No buttons on LightningStep's sign-in page (/auth/login). Seen on her PC: the bar showed there after a sign-out.
 
 Repo
 - The script is now in parts under `office-manager/src/` (core, shared, one part per button), built into the same `office-manager.user.js` at the top of the repo, so the install address does not change. Node tests in `office-manager/tests/`.

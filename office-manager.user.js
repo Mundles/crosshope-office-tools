@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         CrossHope Office Tools
 // @namespace    https://crosshopetreatment.com/office-tools
-// @version      0.2.1
-// @description  CrossHope office helpers for LightningStep: New patient (PHP, IOP or Outpatient, from the Teams VOB), Chart check, Insurance (a changed insurance), Discharge, ROI, New letter (CrossHope letterhead in Word) and Help.
+// @version      0.3.0
+// @description  CrossHope office helpers for LightningStep: New patient (PHP, IOP or Outpatient, from the Teams VOB), Chart check, Insurance (a changed insurance), Verify insurance, Emergency contact, Today's list, Discharge, ROI, New letter (CrossHope letterhead in Word) and Help.
 // @author       CrossHope
 // @match        https://chtc.lightningstep.com/*
 // @match        https://restaurabh.sharepoint.com/sites/RestauraBH/*
@@ -25,7 +25,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.2.1';
+  var VERSION = '0.3.0';
   // Written into LightningStep notes so the record shows which tool made the entry.
   var TOOL = 'Office Tools';
 
@@ -48,7 +48,10 @@
     discharge: '3 - Changes and discharge: Clip 11',
     roi: '2 - New patients: Clip 07',
     newLetter: '6 - Office Tools buttons: the buttons guide (PDF)',
-    practice: '6 - Office Tools buttons: the buttons guide (PDF)'
+    practice: '6 - Office Tools buttons: the buttons guide (PDF)',
+    today: '6 - Office Tools buttons: the buttons guide (PDF)',
+    verify: '6 - Office Tools buttons: the buttons guide (PDF)',
+    contact: '3 - Changes and discharge: Clip 10, and the buttons guide in folder 6'
   };
 
   // ---------- Practice mode ----------
@@ -68,7 +71,11 @@
     /^\/home\/inquirys(?:[?#]|$)/,
     /^\/admission\/getadmissionsdatatable(?:[?#]|$)/,
     /^\/attendance\/attendeddatatable(?:[?#]|$)/,
-    /^\/listconsent\/getconsents(?:[?#]|$)/ // Chart check: the list of consents on a chart (seen live 5 Dec 2026)
+    /^\/listconsent\/getconsents(?:[?#]|$)/, // Chart check: the list of consents on a chart (seen live 5 Dec 2026)
+    // 0.3.0, New patient's referral source (seen on /ice/create 6 Dec 2026): the page's own search of saved referral
+    // sources, and the read that fills the referral boxes when one is picked. Both only read.
+    /^\/cm\/searchcmperson(?:[?#]|$)/,
+    /^\/refsrc\/getrefsrc(?:[?#]|$)/
   ];
   // GET addresses that make a record just by being opened.
   //   /ice/create        makes a blank "Pre-Inquiry" row every time the page opens.
@@ -951,7 +958,7 @@ async function pdfText(bytes, inflate) {
 
   // Never print the buttons or the boxes.
   var st = document.createElement('style');
-  st.textContent = '@media print{#chot-bar,#chot-np,#chot-dc,#chot-roi,#chot-check,#chot-ins,#chot-help,#chot-practice-banner{display:none!important}}';
+  st.textContent = '@media print{#chot-bar,#chot-np,#chot-dc,#chot-roi,#chot-check,#chot-ins,#chot-ver,#chot-ecn,#chot-today,#chot-help,#chot-practice-banner{display:none!important}}';
   document.head.appendChild(st);
 
   // The button bar sits at the bottom LEFT (LS Forms uses the bottom right).
@@ -983,9 +990,12 @@ async function pdfText(bytes, inflate) {
   }
   bar.appendChild(tog);
   bar.appendChild(mk('chot-np-btn', 'New patient', '#0f766e', function () { NP.openWizard(); }));
+  bar.appendChild(mk('chot-today-btn', 'Today\'s list', '#9333ea', function () { TODAY.open(); }));
   if (/\/(client\/index|inquiry\/show)\/\d+/.test(location.pathname)) {
     bar.appendChild(mk('chot-check-btn', 'Chart check', '#7c3aed', function () { CK.open(); }));
     bar.appendChild(mk('chot-ins-btn', 'Insurance', '#0e7490', function () { INS.open(); }));
+    bar.appendChild(mk('chot-ver-btn', 'Verify insurance', '#0369a1', function () { VER.open(); }));
+    bar.appendChild(mk('chot-ecn-btn', 'Emergency contact', '#c2410c', function () { ECN.open(); }));
     bar.appendChild(mk('chot-dc-btn', 'Discharge', '#b91c1c', function () { DCH.openDischarge(); }));
   }
   bar.appendChild(mk('chot-roi-btn', 'ROI', '#4338ca', function () { openRoi(); }));
@@ -1010,7 +1020,10 @@ async function pdfText(bytes, inflate) {
     var items = [
       ['New patient', 'newPatient', 'Pick PHP or IOP, or Outpatient. Paste the newest VOB message from the VOB chat in Teams. For PHP or IOP, drop the prescreen PDF too. Outpatient has no prescreen. Check one screen, then save. It makes the inquiry, the insurance, the admission and the allergies, and gives you a message to paste in the VOB chat.'],
       ['Chart check', 'chartCheck', 'Shows what a chart still needs. It only reads the chart. It changes nothing.'],
+      ['Today\'s list', 'today', 'Shows the admitted patients that still need something: an insurance that is not verified, no emergency contact, or a consent that is not signed. It only reads. It changes nothing.'],
       ['Insurance', 'insurance', 'For a patient whose insurance changed. Open the chart, click Insurance and paste the newest VOB message. It adds the new insurance as Primary, ends the old one or keeps it as secondary, and gives you a message to paste in the VOB chat.'],
+      ['Verify insurance', 'verify', 'When the VOB is done, marks an insurance Verified with the date, the rep and the call reference. Open the chart first.'],
+      ['Emergency contact', 'contact', 'Adds an emergency contact to the chart: the name, the relationship and the phone. Open the chart first.'],
       ['Discharge', 'discharge', 'Discharges a patient who has left. You pick why and when.'],
       ['ROI', 'roi', 'Starts a Release of Information for a patient. You fill in who it goes to and get it signed.'],
       ['New letter', 'newLetter', 'Opens a new letter on CrossHope letterhead in Word.'],
@@ -1039,7 +1052,7 @@ async function pdfText(bytes, inflate) {
     pb.textContent = on ? 'Turn practice mode off' : 'Turn practice mode on';
     pb.style.cssText = 'margin-top:6px;padding:7px 12px;border-radius:8px;border:0;background:#475569;color:#fff;font-weight:600;cursor:pointer';
     pb.onclick = function () {
-      if (NP.busy() || DCH.busy() || INS.busy()) { alert('Still working. Please wait until it finishes.'); return; }
+      if (NP.busy() || DCH.busy() || INS.busy() || VER.busy() || ECN.busy()) { alert('Still working. Please wait until it finishes.'); return; }
       if (!confirm(on ? 'Turn practice mode OFF? After this the buttons save to LightningStep for real.' : 'Turn practice mode ON? The Office Tools buttons will save nothing until you turn it off.')) return;
       try { if (on) localStorage.removeItem(PRACTICE_KEY); else localStorage.setItem(PRACTICE_KEY, '1'); } catch (e) { alert('Practice mode could not be changed on this computer. Tell Mendy.'); return; }
       location.reload();
@@ -1233,6 +1246,9 @@ var NP = (function () {
     return { date: g('year') + '-' + g('month') + '-' + g('day'), time: (g('hour') === '24' ? '00' : g('hour')) + ':' + g('minute') };
   };
   var PROGRAMS = { IOP: '2', PHP: '7' };
+  // 0.3.0: the choices in "How did you hear about us?" (select#howhear) on /ice/create, as seen 6 Dec 2026. The run
+  // checks that the picked one is still offered there before it sets it.
+  var HOWHEAR = ['Advertisement', 'Attorney', 'Counselor', 'Family Member', 'Former or Current Client', 'Internet Search', 'Organization Employee', 'Physician/Psychiatrist', 'Probation/Parole Officer', 'Staff Member', 'Treatment Facility'];
 
   // ----- UI -----
   var state = null;
@@ -1360,7 +1376,7 @@ var NP = (function () {
     c.flags.forEach(function (f) { warn.push(f); });
     if (pr.note) warn.push(pr.note);
     // The insurance is saved as Verified only when the VOB has a DATE VERIFIED line with a date (0.2.0).
-    if (blank) warn.push('No VOB message yet: every box starts empty, and the insurance will be saved as NOT verified. When the VOB is done, mark the insurance Verified on the chart.');
+    if (blank) warn.push('No VOB message yet: every box starts empty, and the insurance will be saved as NOT verified. When the VOB is done, click Verify insurance on the chart.');
     else if (!v.verified) warn.push('The VOB has no DATE VERIFIED line with a date (like DATE VERIFIED: 12/01/2026). The insurance will be saved as NOT verified.');
     // duplicate check (census and open inquiries, by name)
     m.textContent = 'Checking for an existing record...';
@@ -1374,6 +1390,7 @@ var NP = (function () {
     // Outpatient starts at NKDA (there is no prescreen to say). She asks the patient and changes it if needed.
     var allergies = op ? 'NKDA' : (/^\s*no\b/i.test(pre.allergiesYN || '') ? 'NKDA' : (pre.allergies || ''));
     state.data = { first: first, last: last, demo: demo, v: v, pre: pre, contract: c, op: op, blank: blank, pickIns: pickIns };
+    state.ref = null; // 0.3.0: the saved referral source she picks below, { id, org, label }
     var row = function (label, html) { return '<tr><td style="padding:4px 8px 4px 0;color:#555;white-space:nowrap;vertical-align:top">' + label + '</td><td style="padding:4px 0">' + html + '</td></tr>'; };
     var inp = function (id, val, w) { return '<input id="' + id + '" value="' + esc(val) + '" style="width:' + (w || '100%') + ';box-sizing:border-box;padding:5px;border:1px solid #bbb;border-radius:6px">'; };
     var dupHtml = dups.length ? dupBox(dups) : '';
@@ -1404,7 +1421,13 @@ var NP = (function () {
       row('Program', progRow) +
       row('Admission', '<input id="chot-npf-adate" type="date" value="' + now.date + '" style="padding:5px"> <input id="chot-npf-atime" type="time" value="' + now.time + '" style="padding:5px"> <span style="color:#555">Can\'t be changed after saving.</span>') +
       row('Allergies', inp('chot-npf-allergy', allergies) + '<div style="color:#555;font-size:12px">Type NKDA for no known allergies, or list them with commas between. Each one is saved as a medication allergy with reaction "Unknown". Fix the type and reaction on the chart if you know them.' + (op ? ' NKDA is filled in to start: ask the patient, and change it if there are allergies.' : '') + '</div>') +
-      row('Referral source', inp('chot-npf-ref', pre.referral || '')) +
+      row('How they heard about us', '<select id="chot-npf-howhear" style="padding:5px"><option value="">Pick one</option>' + HOWHEAR.map(function (x) { return '<option>' + esc(x) + '</option>'; }).join('') + '</select>') +
+      row('Referral source', inp('chot-npf-ref', pre.referral || '') +
+        '<div style="color:#555;font-size:12px">' + (op ? 'Who sent this person to us, in your words.' : 'From the prescreen.') + ' It goes in the inquiry note.</div>' +
+        '<div style="display:flex;gap:6px;margin-top:6px"><input id="chot-npf-rsq" value="' + esc(String(pre.referral || '').slice(0, 40)) + '" placeholder="Find it in LightningStep: a name or a place" style="flex:1;box-sizing:border-box;padding:5px;border:1px solid #bbb;border-radius:6px">' +
+        '<button type="button" id="chot-npf-rsgo" style="padding:5px 12px;border-radius:6px;border:1px solid #0f766e;background:#fff;color:#0f766e;font-weight:600;cursor:pointer">Find</button></div>' +
+        '<div id="chot-npf-rspick" style="margin-top:6px;font-size:13px"></div><div id="chot-npf-rslist" style="margin-top:4px;font-size:13px"></div>' +
+        '<div style="color:#555;font-size:12px">Pick one, and LightningStep links this patient to that referral source (person or place). If it is not in the list, leave it. The words above still go in the note.</div>') +
       row(op ? 'Entered by' : 'Screened by', inp('chot-npf-screen', pre.screenedBy || '') + (op ? '<div style="color:#555;font-size:12px">Your own first and last name. It goes on the inquiry as the caller.</div>' : '')) +
       row('Emergency contact', inp('chot-npf-ecname', '', '45%') + ' ' + inp('chot-npf-ecrel', '', '25%') + ' ' + inp('chot-npf-ecphone', '', '25%') + '<div style="color:#555;font-size:12px">Name, relationship, phone. Leave blank if you don\'t have one yet.</div>') +
       '</table>' +
@@ -1412,6 +1435,7 @@ var NP = (function () {
       '<button type="button" id="chot-np-back" style="padding:9px 14px;border-radius:8px;border:1px solid #999;background:#fff;cursor:pointer">Back</button> ' +
       (stop ? '' : '<button type="button" id="chot-np-run" style="' + btnCss + '">' + (practiceOn() ? 'Practice run (saves nothing)' : 'Save to LightningStep') + '</button>'));
     $id('chot-np-back').onclick = function () { paste(state.mode); };
+    wireReferral();
     if ($id('chot-np-run')) $id('chot-np-run').onclick = async function () {
       if (state.running || state.checking) return;
       // No VOB: the name is typed on this screen, so the look for an existing record happens now, and again
@@ -1430,6 +1454,51 @@ var NP = (function () {
       if (dups.length && !($id('chot-np-dupok') && $id('chot-np-dupok').checked)) { $id('chot-np-m').innerHTML = '<span style="color:#b91c1c">Tick the box in the red section first, or close this and open the existing record.</span>'; return; }
       run();
     };
+  }
+
+  // ----- 0.3.0: the referral source search on the review screen -----
+  // The same read the New Inquiry page makes when you type in its referral search (POST /cm/searchcmperson,
+  // src icereferralsearch; seen 6 Dec 2026). Each answer is a saved person (id, fname, lname, org_id, orgname) or a
+  // place with no person (fname and lname empty; its id is the place's id). The New Inquiry page turns each answer
+  // into a button: value = the person's id (0 for a place), data-org_id = the place's id. The run presses that same
+  // button inside the hidden frame (see refSource below), so LightningStep fills its own referral boxes.
+  function refPick(item) {
+    var person = !!(String(item.fname || '').trim() || String(item.lname || '').trim());
+    var orgId = person ? String(item.org_idd || item.org_id || '') : String(item.id || '');
+    var nm = person ? (String(item.fname || '') + ' ' + String(item.lname || '')).replace(/\s+/g, ' ').trim() : '';
+    var org = String(item.orgname || '').trim();
+    return { id: person ? String(item.id) : '0', org: orgId && orgId !== '0' ? orgId : '', label: person ? nm + (org ? ', ' + org : '') : (org || 'a place') + ' (the place, no person)' };
+  }
+  async function refSearch(q) {
+    var t = document.querySelector('meta[name="csrf-token"]').content;
+    var r = await chotFetch('/cm/searchcmperson', { method: 'POST', credentials: 'same-origin', headers: { 'X-CSRF-TOKEN': t, 'X-Requested-With': 'XMLHttpRequest', 'Accept': 'application/json' }, body: new URLSearchParams({ src: 'icereferralsearch', query: q, _token: t }) });
+    var j = await r.json();
+    return Array.isArray(j) ? j : [];
+  }
+  function wireReferral() {
+    var go = $id('chot-npf-rsgo'), q = $id('chot-npf-rsq'), list = $id('chot-npf-rslist'), pick = $id('chot-npf-rspick');
+    if (!go || !q) return;
+    var showPick = function () {
+      if (!state.ref) { pick.innerHTML = ''; return; }
+      pick.innerHTML = '<span style="background:#f0fdfa;border:1px solid #0f766e;border-radius:6px;padding:3px 8px">Picked: <b>' + esc(state.ref.label) + '</b></span> <button type="button" id="chot-npf-rsclear" style="' + linkCss + ';font-size:13px">Remove</button>';
+      $id('chot-npf-rsclear').onclick = function () { state.ref = null; showPick(); };
+    };
+    var find = async function () {
+      var text = q.value.trim();
+      if (text.length < 2) { list.innerHTML = '<span style="color:#b91c1c">Type at least 2 letters.</span>'; return; }
+      list.textContent = 'Looking...';
+      var items;
+      try { items = await refSearch(text); } catch (e) { list.innerHTML = '<span style="color:#b91c1c">The search did not work. Try again, or leave the referral source empty.</span>'; return; }
+      if (!$id('chot-npf-rslist')) return; // the box was closed
+      if (!items.length) { list.innerHTML = 'Nothing found for "' + esc(text) + '". Try a shorter word, or leave it empty.'; return; }
+      var picks = items.slice(0, 15).map(refPick);
+      list.innerHTML = (items.length > 15 ? '<div style="color:#555">The first 15 of ' + items.length + '. Type more to narrow it.</div>' : '') +
+        picks.map(function (x, n) { return '<button type="button" data-n="' + n + '" style="display:block;width:100%;text-align:left;margin:2px 0;padding:4px 8px;border:1px solid #cbd5e1;border-radius:6px;background:#fff;cursor:pointer">' + esc(x.label) + '</button>'; }).join('');
+      [].forEach.call(list.querySelectorAll('button[data-n]'), function (b) { b.onclick = function () { state.ref = picks[+b.getAttribute('data-n')]; list.innerHTML = ''; showPick(); }; });
+    };
+    go.onclick = find;
+    q.onkeydown = function (e) { if (e.key === 'Enter') { e.preventDefault(); find(); } };
+    showPick();
   }
 
   // ----- the run -----
@@ -1460,6 +1529,23 @@ var NP = (function () {
     if (!el.length) throw new Error('missing field ' + sel);
     el.val(val).trigger('input').trigger('change').trigger('blur');
     return el.val();
+  }
+  // 0.3.0: the referral source on the New Inquiry page, filled by the page's own code. It presses the same kind of
+  // button the page's referral search makes (class getrefsrc, value = person id or 0, data-org_id = the place), so
+  // the page's own click code reads the source (POST /refsrc/getrefsrc, a read) and fills its referral boxes, and
+  // sets #refsrcset to "yes" when it is done (seen in the page's code 6 Dec 2026).
+  async function refSource(w, rs) {
+    var d = w.document, $ = w.jQuery;
+    if (!d.querySelector('#rsperson_id') || !d.querySelector('#refsrcset')) throw new Error('The New Inquiry page has no referral source boxes. Nothing was saved. Tell Mendy.');
+    var b = d.createElement('button'); b.type = 'button'; b.className = 'getrefsrc'; b.style.display = 'none';
+    b.value = rs.id; b.setAttribute('data-org_id', rs.org || '0');
+    d.body.appendChild(b);
+    try {
+      $(b).trigger('click');
+      for (var k = 0; k < 40 && String($('#refsrcset').val()) !== 'yes'; k++) await sleep(300);
+    } finally { b.remove(); }
+    if (String($('#refsrcset').val()) !== 'yes') throw new Error('The referral source did not load on the New Inquiry page. Nothing was saved. Try again, or remove the referral source.');
+    await idle(w);
   }
   // Seen live (6 Dec 2026): when Primary is picked on the payer page and the chart already has a Primary, LightningStep
   // shows an information pop-up, "Warning: This priority already exists with a different payor.", with one button, OK.
@@ -1577,7 +1663,8 @@ var NP = (function () {
       street: g('chot-npf-street'), city: g('chot-npf-city'), state: g('chot-npf-state').toUpperCase(), zip: g('chot-npf-zip'),
       member: g('chot-npf-member').replace(/[\s-]/g, '').toUpperCase(), group: g('chot-npf-group'), eff: g('chot-npf-eff'), auth: g('chot-npf-auth'), prog: op ? 'OP' : g('chot-npf-prog'),
       adate: g('chot-npf-adate'), atime: g('chot-npf-atime'), allergy: g('chot-npf-allergy'), ref: g('chot-npf-ref'), screen: g('chot-npf-screen'),
-      ecname: g('chot-npf-ecname'), ecrel: g('chot-npf-ecrel'), ecphone: g('chot-npf-ecphone').replace(/\D/g, '')
+      ecname: g('chot-npf-ecname'), ecrel: g('chot-npf-ecrel'), ecphone: g('chot-npf-ecphone').replace(/\D/g, ''),
+      howhear: g('chot-npf-howhear'), rs: state.ref || null
     };
     // Outpatient with no insurance read from a VOB: the contract is the one picked on the review screen.
     if (D.pickIns) {
@@ -1618,7 +1705,7 @@ var NP = (function () {
       // potentialpgm_id). For the other fields, check on /ice/create that each id has a name attribute and that
       // LightningStep stores it (caller name, relationship, staff referral, gender_id, cphone, compref, address,
       // city, usstate, zip, projdtadmission, additionalnote).
-      var INQ_FIELDS = ['#callerfname', '#callerlname', '#reltoclient', '#reltoclientother', '#staffreferral_id', '#fname', '#lname', '#dob', '#gender_id', '#legal_sex', '#cphone', '#compref', '#address', '#city', '#usstate', '#zip', '#location_id', '#potentialpgm_id', '#projdtadmission', '#additionalnote'];
+      var INQ_FIELDS = ['#callerfname', '#callerlname', '#reltoclient', '#reltoclientother', '#staffreferral_id', '#fname', '#lname', '#dob', '#gender_id', '#legal_sex', '#cphone', '#compref', '#address', '#city', '#usstate', '#zip', '#location_id', '#potentialpgm_id', '#projdtadmission', '#additionalnote', '#howhear', '#rsperson_id', '#rsorg_id'];
       fr = await frame('/ice/create', 'New patient 1: open the New Inquiry page and save the inquiry', INQ_FIELDS);
       var w = fr.contentWindow; await idle(w);
       var sc = (f.screen || 'CrossHope Staff').split(/\s+/);
@@ -1640,11 +1727,21 @@ var NP = (function () {
         if (!opOpt || !looksOp(opOpt.textContent)) throw new Error('The New Inquiry page does not offer Outpatient (OP) as program ' + sub + (opOpt ? ' (it reads "' + opOpt.textContent.replace(/\s+/g, ' ').trim().slice(0, 40) + '")' : '') + '. Tell Mendy.');
       }
       setv(w, '#potentialpgm_id', sub); setv(w, '#projdtadmission', f.adate); setv(w, '#additionalnote', note);
+      // 0.3.0: "How did you hear about us?" and the saved referral source.
+      if (f.howhear) {
+        var hhOk = [].some.call(w.document.querySelectorAll('#howhear option'), function (o) { return o.value === f.howhear; });
+        if (!hhOk) throw new Error('The New Inquiry page no longer offers "' + f.howhear + '" in How did you hear about us. Nothing was saved. Tell Mendy.');
+        setv(w, '#howhear', f.howhear);
+      }
+      if (f.rs) await refSource(w, f.rs);
       await sleep(2000); await idle(w);
       var fd = new FormData(w.document.querySelector('#frmice'));
       var want = { fname: f.first, lname: f.last, dob: f.dob, legal_sex: f.gender, location_id: '21', potentialpgm_id: sub };
       var bad = Object.keys(want).filter(function (k2) { return (fd.get(k2) || '').trim() !== want[k2]; });
       if (fd.get('fundingsrc')) bad.push('funding source set');
+      if (f.howhear && (fd.get('howhear') || '') !== f.howhear) bad.push('how they heard about us');
+      if (f.rs && f.rs.id !== '0' && String(fd.get('rsperson_id') || '') !== f.rs.id) bad.push('referral source person');
+      if (f.rs && f.rs.org && String(fd.get('rsorg_id') || '') !== f.rs.org) bad.push('referral source place');
       if (bad.length) throw new Error('Inquiry form check failed: ' + bad.join(', '));
       var dupRows = [].filter.call(w.document.querySelectorAll('#tbldups tbody tr'), function (tr) { return tr.cells.length > 1 && !/no data|no matching/i.test(tr.textContent); }).length;
       if (dupRows && !($id('chot-np-dupok') || {}).checked) throw new Error('LightningStep found a possible duplicate. Nothing was saved.');
@@ -1780,9 +1877,11 @@ var NP = (function () {
       'Allergies: ' + items.join(', ')
     ];
     if (f.ecname) lines.push('Emergency contact: ' + f.ecname + (f.ecrel ? ' (' + f.ecrel + ')' : ''));
+    if (f.rs) lines.push('Referral source: ' + f.rs.label);
+    if (f.howhear) lines.push('How they heard about us: ' + f.howhear);
     var list = '<ul style="margin:6px 0 6px 18px;padding:0">' + lines.map(function (x) { return '<li>' + esc(x) + '</li>'; }).join('') + '</ul>';
     var later = (f.ecname ? '' : '<div style="margin-top:4px">No emergency contact was given. Add one on the chart when you have it.</div>') +
-      (verified ? '' : '<div style="margin-top:4px">The insurance is not verified yet. When the VOB is done, open the insurance on the chart and mark it Verified.</div>');
+      (verified ? '' : '<div style="margin-top:4px">The insurance is not verified yet. When the VOB is done, open the chart and click <b>Verify insurance</b>.</div>');
     var tell = '<div style="margin-top:8px"><b>Tell the clinical team:</b> ' + esc(short) + ' is admitted to ' + esc(prog) + ' and needs a primary diagnosis and the assessment.</div>';
     if (practice) return '<div style="background:#fffbeb;border:2px solid #d97706;border-radius:8px;padding:12px"><b>Practice run finished. Nothing was saved.</b><br>A real run saves these, in this order:' + list + later +
       '<div style="margin-top:8px">Then it ends like this:</div>' + tell + '<div style="margin-top:8px">A real run also gives you a message to paste in the VOB chat in Teams.</div></div>';
@@ -1795,7 +1894,7 @@ var NP = (function () {
       '<div style="color:#555;font-size:13px;margin-top:4px">Click Copy, then paste it in the VOB chat in Teams.</div></div></div>';
   }
 
-  return { openWizard: openWizard, frame: frame, idle: idle, payerStep: payerStep, busy: function () { return !!(state && state.running); } };
+  return { openWizard: openWizard, frame: frame, idle: idle, payerStep: payerStep, statusLine: statusLine, popupNo: popupNo, CT: CT, busy: function () { return !!(state && state.running); } };
 })();
 
 
@@ -1936,6 +2035,9 @@ var DCH = (function () {
     box('Discharge', '<p>Loading...</p>');
     try { P = await patient(); } catch (e) { box('Discharge', '<p style="color:#b91c1c">' + esc(e.message) + '</p>'); return; }
     var now = CT();
+    // 0.3.0: the payer shown is the chart's own active Primary. The census row's payer can lag behind an insurance
+    // change made the same day (seen live 6 Dec 2026: the box said Medicaid Arkansas after BCBS became Primary).
+    try { var prRows = await CK.readPayerRows({ clientId: P.cid }); var prim0 = prRows && prRows.filter(function (r) { return r.active === true && r.primary; })[0]; if (prim0 && prim0.name) P.payer = prim0.name; } catch (e) {}
     box('Discharge ' + P.short, '<p style="margin:6px 0">' + esc(P.name) + ' is in <b>' + esc(P.program) + '</b>' + (P.payer ? ' (' + esc(P.payer) + ')' : '') + '.</p>' +
       '<p style="margin:10px 0 4px"><b>Why are they leaving?</b></p>' +
       Object.keys(DC).map(function (k) { return '<label style="display:block;margin:4px 0;color:#111;font-weight:400;opacity:1"><input type="radio" name="chot-dc-why" value="' + k + '"> ' + esc(DC[k].label) + '</label>'; }).join('') +
@@ -2559,7 +2661,7 @@ var INS = (function () {
     if (old) lines.push(ended ? esc(old.name) + ' ended on ' + esc(usDate(f.last)) + ' and is not active.' : esc(old.name) + ' stays on the chart as Secondary.');
     done('<div style="' + GREEN + '"><b>Done. The insurance is updated for ' + esc(P.name) + '.</b>' +
       '<ul style="margin:6px 0 6px 18px;padding:0">' + lines.map(function (x) { return '<li>' + x + '</li>'; }).join('') + '</ul>' + rule +
-      (f.ver ? '' : '<div style="margin-top:4px">The insurance is not verified yet. When the VOB is done, open it on the chart and mark it Verified.</div>') +
+      (f.ver ? '' : '<div style="margin-top:4px">The insurance is not verified yet. When the VOB is done, click <b>Verify insurance</b> on the chart.</div>') +
       // 0.2.1: the chart's Scanned Documents page (External Documents), /exdoc/index/<inquiry>/0/<episode>.
       // Seen 6 Dec 2026: it opens with Single Upload and the category Insurance. Opening it saves nothing.
       // Run live 6 Dec 2026 (Demo Tamaracheck, inquiry 1334): the link opened /exdoc/index/1334/0/1012 in a new tab.
@@ -2572,6 +2674,461 @@ var INS = (function () {
   }
 
   return { open: open, busy: function () { return !!state.running; } };
+})();
+
+// ---------- Verify insurance (0.3.0) ----------
+// For an insurance that was saved NOT verified (New patient or Insurance with no DATE VERIFIED line: status Pending).
+// When the VOB is done she picks the insurance, types or pastes the date verified, the rep, the call reference and a
+// one-line result, and the tool marks it Verified on the insurance's own edit page in a hidden frame, with the same
+// fields New patient's payer step fills for a verified insurance. Then it reads the insurance back.
+// Seen live (6 Dec 2026) on /payor/<id>/edit of a Pending insurance: select#vstatus (has "Verified"), input#isverified
+// as a checkbox "I have verified this benefit" (its value turns 1 when ticked), input#verifyresult "Status Note" (50
+// characters), textarea#note "Additional Information", #repname, #refnumber, all in the #bvf panel. Save is
+// button#saveButton. A verified insurance has a hidden isverified (value 1) and an "updateverified" box instead.
+// Only the five insurances in CONTRACTS are changed here: the edit page shows the contract's claim code, and for
+// other payers (Medicare Advantage, say) a save from that page may write the wrong code (see the navigation notes).
+var VER = (function () {
+  var $id = function (id) { return document.getElementById(id); };
+  var sleep = function (ms) { return new Promise(function (r) { setTimeout(r, ms); }); };
+  var esc = function (s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); };
+  var strip = DCH.strip;
+  var COLOR = '#0369a1';
+  var btnCss = 'padding:9px 16px;border-radius:8px;border:0;background:' + COLOR + ';color:#fff;font-weight:600;cursor:pointer;font-size:15px';
+  var RED = 'background:#fef2f2;border:2px solid #b91c1c;border-radius:8px;padding:10px;margin:8px 0;color:#111';
+  var AMBER = 'background:#fffbeb;border:2px solid #d97706;border-radius:8px;padding:10px;margin:8px 0;color:#111';
+  var GREEN = 'background:#f0fdf4;border:2px solid #166534;border-radius:8px;padding:12px;color:#111';
+  var KNOWN = {}; CONTRACTS.forEach(function (c) { KNOWN[c[0]] = c[1]; });
+  var state = { running: false };
+  var plain = function (msg) { var e = new Error(msg); e.plain = true; return e; };
+  var inp = function (id, val, ph, w) { return '<input id="' + id + '" value="' + esc(val || '') + '" placeholder="' + esc(ph || '') + '" style="width:' + (w || '100%') + ';box-sizing:border-box;padding:5px;border:1px solid #bbb;border-radius:6px">'; };
+
+  function box(html) {
+    var b = $id('chot-ver');
+    if (!b) {
+      b = document.createElement('div'); b.id = 'chot-ver';
+      b.style.cssText = 'position:fixed;top:40px;left:50%;transform:translateX(-50%);z-index:2147483647;background:#fff;border:3px solid ' + COLOR + ';border-radius:12px;padding:16px;width:min(680px,96vw);max-height:88vh;overflow:auto;font:15px system-ui,"Segoe UI",sans-serif;color:#111;box-shadow:0 8px 30px rgba(0,0,0,.3)';
+      document.body.appendChild(b);
+    }
+    b.innerHTML = '<div style="display:flex;justify-content:space-between;align-items:center"><b style="font-size:18px">Verify insurance</b><button type="button" id="chot-ver-x" style="font-size:22px;border:0;background:none;cursor:pointer" title="Close">&times;</button></div>' + html;
+    $id('chot-ver-x').onclick = function () { if (state.running) { alert('Still working. Please wait until it finishes.'); return; } b.remove(); };
+    return b;
+  }
+
+  // The chart's ids, the name on the census (when the patient is on it), and the insurance rows. Reads only.
+  async function load() {
+    var ctx = { clientId: (location.pathname.match(/\/client\/index\/(\d+)/) || [])[1] || '', inquiryId: (location.pathname.match(/\/inquiry\/show\/(\d+)/) || [])[1] || '' };
+    var adm = null;
+    try { adm = await CK.readAdmission(ctx); } catch (e) {}
+    if (!ctx.clientId) throw plain('Open the patient\'s chart first, then click Verify insurance. (A person who was never admitted has no chart yet. Ask Mendy.)');
+    var rows = await CK.readPayerRows(ctx);
+    if (!rows || rows.some(function (r) { return r.active === null; })) throw plain('The insurance list on this chart could not be read. Nothing was changed. Tell Mendy.');
+    var nm = String(ctx.censusName || '').split('|');
+    var asTyped = function (x) { x = strip(x); return /[a-z]/.test(x) && /[A-Z]/.test(x) ? x : tc(x); };
+    var name = adm && adm.admitted && nm.length > 1 ? (asTyped(nm[1]) + ' ' + asTyped(nm[0])).trim() : '';
+    return { ctx: ctx, rows: rows, name: name, dob: ctx.censusDob || '' };
+  }
+
+  async function open() {
+    if (state.running) { alert('Still working. Please wait until it finishes.'); return; }
+    if ($id('chot-ver')) { $id('chot-ver').remove(); return; }
+    box('<p style="margin:8px 0">Reading the chart...</p>');
+    var P;
+    try { P = await load(); }
+    catch (e) { if ($id('chot-ver')) box('<p style="margin:8px 0;color:#b91c1c">' + esc(e && e.plain ? e.message : 'The chart could not be read. Make sure you are signed in to LightningStep, then click Verify insurance again.') + '</p>'); return; }
+    if ($id('chot-ver') && !state.running) form(P);
+  }
+
+  function form(P) {
+    var active = P.rows.filter(function (r) { return r.active === true; });
+    if (!active.length) { box('<p style="margin:8px 0">No active insurance is on this chart. To add one, use <b>New patient</b> (a new person) or <b>Insurance</b> (a changed insurance).</p>'); return; }
+    var pre = active.filter(function (r) { return r.primary && r.listVerified !== true; })[0] || active.filter(function (r) { return r.listVerified !== true; })[0] || null;
+    var allDone = !active.some(function (r) { return r.listVerified !== true; });
+    var today = NP.CT().date;
+    box('<p style="margin:6px 0">' + (P.name ? esc(P.name) + ': p' : 'P') + 'ick the insurance to mark Verified.</p>' +
+      (allDone ? '<div style="' + AMBER + '">Every active insurance on this chart is already Verified. Pick one only to verify it again.</div>' : '') +
+      '<table style="border-collapse:collapse;font-size:14px;width:100%"><tr>' + ['', 'Insurance', 'Priority', 'Verified now'].map(function (h) { return '<th style="text-align:left;padding:4px 10px 4px 0;color:#555;font-weight:600">' + h + '</th>'; }).join('') + '</tr>' +
+      active.map(function (r) { return '<tr><td style="padding:4px 8px 4px 0;border-top:1px solid #e5e7eb"><input type="radio" name="chot-ver-pick" value="' + esc(r.id) + '"' + (pre && pre.id === r.id ? ' checked' : '') + '></td>' + [r.name || '(no name)', r.priority || '?', r.listVerified === true ? 'Yes' : r.listVerified === false ? 'No' : '?'].map(function (c) { return '<td style="padding:4px 10px 4px 0;border-top:1px solid #e5e7eb">' + esc(c) + '</td>'; }).join('') + '</tr>'; }).join('') + '</table>' +
+      '<p style="margin:12px 0 4px">Paste the VOB message from Teams (if you have it). It fills in the boxes below.</p>' +
+      '<textarea id="chot-ver-v" rows="3" style="width:100%;box-sizing:border-box;border:2px solid #bae6fd;border-radius:8px;padding:8px" placeholder="Paste the VOB here (Ctrl+V), then click Fill in"></textarea>' +
+      '<button type="button" id="chot-ver-fill" style="margin-top:4px;padding:5px 12px;border-radius:6px;border:1px solid ' + COLOR + ';background:#fff;color:' + COLOR + ';font-weight:600;cursor:pointer">Fill in from the VOB</button>' +
+      '<table style="width:100%;border-collapse:collapse;font-size:14px;margin-top:10px">' +
+      '<tr><td style="padding:4px 8px 4px 0;color:#555;white-space:nowrap">Date verified</td><td><input id="chot-ver-date" type="date" value="' + today + '" style="padding:5px"></td></tr>' +
+      '<tr><td style="padding:4px 8px 4px 0;color:#555;white-space:nowrap">Insurance rep</td><td>' + inp('chot-ver-rep', '', 'The name of the person at the insurance', '70%') + '</td></tr>' +
+      '<tr><td style="padding:4px 8px 4px 0;color:#555;white-space:nowrap">Call reference</td><td>' + inp('chot-ver-ref', '', 'The reference number for the call', '50%') + '</td></tr>' +
+      '<tr><td style="padding:4px 8px 4px 0;color:#555;white-space:nowrap;vertical-align:top">Result</td><td>' + inp('chot-ver-res', '', 'Example: Active. PHP and IOP covered. No auth needed.') + '<div style="color:#555;font-size:12px">One line. It is saved in Additional Information on the insurance.</div></td></tr>' +
+      '</table>' +
+      '<div id="chot-ver-m" style="margin:10px 0;font-size:14px;color:#555">' + (practiceOn() ? 'Practice mode is on, so nothing will be saved.' : 'Nothing is saved until you click <b>Mark Verified</b>.') + '</div>' +
+      '<button type="button" id="chot-ver-go" style="' + btnCss + '">' + (practiceOn() ? 'Practice run (saves nothing)' : 'Mark Verified') + '</button>');
+    var vobContract = '';
+    $id('chot-ver-fill').onclick = function () {
+      var v = parseVob($id('chot-ver-v').value), m = $id('chot-ver-m');
+      if (!v.name || !v.dob) { m.innerHTML = '<span style="color:#b91c1c">The VOB paste needs at least NAME and DOB lines. Copy the whole VOB message from Teams.</span>'; return; }
+      if (P.name) {
+        var same = samePerson(v, { name: P.name, dob: P.dob });
+        if (same.name !== true || same.dob === false) { m.innerHTML = '<div style="' + RED + '"><b>This VOB is for a different person.</b> The VOB is for ' + esc(v.name) + '. This chart is ' + esc(P.name) + '. Nothing was filled in.</div>'; return; }
+      }
+      var c = pickContract(v, false); vobContract = c && c.id && !c.stop ? c.id : '';
+      if (v.verified && isoDate(v.verified)) $id('chot-ver-date').value = isoDate(v.verified);
+      if (v.rep) $id('chot-ver-rep').value = v.rep;
+      if (v.callRef) $id('chot-ver-ref').value = v.callRef;
+      if (!$id('chot-ver-res').value.trim()) $id('chot-ver-res').value = 'Verified in the Teams VOB' + (v.authReq ? '. Auth required: ' + v.authReq : '') + '.';
+      m.innerHTML = (P.name ? '' : '<div style="' + AMBER + '">This patient is not on today\'s census, so the VOB name could not be checked. Check it yourself: the VOB is for ' + esc(v.name) + '.</div>') +
+        (v.verified ? 'Filled in from the VOB. Check the boxes.' : '<span style="color:#b91c1c">The VOB has no DATE VERIFIED line with a date. Type the date yourself, or wait for the VOB to be done.</span>');
+    };
+    $id('chot-ver-go').onclick = function () {
+      var picked = document.querySelector('input[name="chot-ver-pick"]:checked'), m = $id('chot-ver-m');
+      var f = { date: $id('chot-ver-date').value, rep: $id('chot-ver-rep').value.trim(), ref: $id('chot-ver-ref').value.trim(), result: $id('chot-ver-res').value.trim().replace(/\s+/g, ' '), vobContract: vobContract };
+      var miss = [];
+      if (!picked) miss.push('the insurance');
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(f.date)) miss.push('the date verified');
+      if (!f.result) miss.push('the result');
+      if (miss.length) { m.innerHTML = '<span style="color:#b91c1c">Fill in: ' + miss.join(', ') + '.</span>'; return; }
+      if (f.date > NP.CT().date) { m.innerHTML = '<span style="color:#b91c1c">The date verified can\'t be in the future.</span>'; return; }
+      var row = active.filter(function (r) { return r.id === picked.value; })[0];
+      run(P, row, f);
+    };
+  }
+
+  async function run(P, row, f) {
+    state.running = true;
+    var steps = ['Fill in the insurance page', 'Save', 'Read the insurance back'];
+    box('<p style="margin:6px 0">' + (practiceOn() ? 'Practice run. Nothing is being saved.' : 'Saving. Don\'t close this box or leave the page.') + '</p><ol style="margin:8px 0 8px 18px;padding:0;line-height:1.8">' + steps.map(function (s, i) { return '<li id="chot-ver-s' + i + '">' + esc(s) + ' <span></span></li>'; }).join('') + '</ol><div id="chot-ver-m" style="margin:10px 0"></div>');
+    var mark = function (i, ok, note) { var li = $id('chot-ver-s' + i); if (!li) return; li.style.color = ok === true ? '#166534' : ok === false ? '#b91c1c' : ok === 'practice' ? '#b45309' : '#111'; li.querySelector('span').textContent = (ok === true ? '✓ ' : ok === false ? '✗ ' : ok === 'practice' ? '' : '… ') + (note || ''); };
+    var done = function (html) { state.running = false; var m = $id('chot-ver-m'); if (m) m.innerHTML = html; };
+    var us = usDate(f.date);
+    var path = '/payor/' + row.id + '/edit', fr = null, pressed = false, i = 0;
+    var line = 'Verified ' + us + (f.rep ? ' by ' + f.rep : '') + (f.ref ? ', call ref ' + f.ref : '') + '. ' + f.result.replace(/\.?$/, '.') + ' Marked Verified with ' + TOOL + '.';
+    try {
+      mark(0, null, 'working');
+      fr = await NP.frame(path);
+      var w = fr.contentWindow; await NP.idle(w);
+      var d = w.document, $ = w.jQuery;
+      if (String(w.location.pathname).replace(/\/+$/, '') !== path) throw plain('LightningStep opened another page in place of the insurance. Nothing was saved.');
+      var btn = d.querySelector('button#saveButton'), form = btn ? (btn.form || btn.closest('form')) : null;
+      if (!btn || !form || !/\/payor\/\d+$/.test(form.getAttribute('action') || '')) throw plain('The insurance page is not as expected. Nothing was saved. Tell Mendy.');
+      var cSel = form.querySelector('select[name="mccontract_id"]'), cid = cSel ? String(cSel.value) : '';
+      if (!KNOWN[cid]) throw plain('This insurance (' + (row.name || 'no name') + ') is not one of the five that Office Tools changes. Nothing was saved. Mark it Verified on the insurance page yourself, or ask Mendy.');
+      if (f.vobContract && f.vobContract !== cid) throw plain('The VOB is for ' + (KNOWN[f.vobContract] || 'another insurance') + ', but you picked ' + KNOWN[cid] + '. Nothing was saved. Pick the right insurance, or use the Insurance button if the insurance changed.');
+      try { $('#bvf').collapse('show'); } catch (e) {}
+      var vs = form.querySelector('select#vstatus'), iv = form.querySelector('input#isverified[type="checkbox"]'), ivh = form.querySelector('input#isverified[type="hidden"]');
+      var vr = form.querySelector('#verifyresult'), nt = form.querySelector('textarea[name="note"]'), rn = form.querySelector('[name="repname"]'), rf = form.querySelector('[name="refnumber"]');
+      var gone = [vs ? '' : 'the status list', iv || ivh ? '' : 'the verified box', vr ? '' : 'the status note', nt ? '' : 'Additional Information'].filter(Boolean);
+      if (gone.length) throw plain('The insurance page is not as expected (missing: ' + gone.join(', ') + '). Nothing was saved. Tell Mendy.');
+      if (![].some.call(vs.options, function (o) { return o.value === 'Verified'; })) throw plain('The insurance page has no "Verified" status. Nothing was saved. Tell Mendy.');
+      // Keep what was in Additional Information before, under the new line (without the old "NOT VERIFIED YET." start).
+      var old = String(nt.value || '').replace(/^\s*NOT VERIFIED YET\.\s*/i, '').trim();
+      var full = line + (old && old !== line ? '\n\nEarlier note: ' + old : '');
+      $(vs).val('Verified').trigger('change');
+      if (iv && !iv.checked) iv.click();
+      await sleep(300);
+      // The page's own change code turns the box's value to 1 when it is ticked.
+      if (iv && iv.checked && iv.value !== '1') iv.value = '1';
+      var status = NP.statusLine(us);
+      $(vr).val(status).trigger('input').trigger('change');
+      $(nt).val(full).trigger('input').trigger('change');
+      if (rn && f.rep) $(rn).val(f.rep).trigger('change');
+      if (rf && f.ref) $(rf).val(f.ref).trigger('change');
+      await sleep(500);
+      var fd = new FormData(form), g = function (k) { return String(fd.get(k) || '').trim(); };
+      var bad = [];
+      if (g('vstatus') !== 'Verified') bad.push('status');
+      if (g('isverified') !== '1') bad.push('the verified box');
+      if (g('verifyresult') !== status) bad.push('status note');
+      if (g('note') !== full.trim()) bad.push('additional information');
+      if (g('mccontract_id') !== cid) bad.push('contract');
+      if (bad.length) throw plain('The insurance page did not take: ' + bad.join(', ') + '. Nothing was saved. Tell Mendy.');
+      mark(0, true, 'checked'); i = 1; mark(1, null, 'working');
+      press(btn, 'Verify insurance: save', form);
+      pressed = true;
+      for (var k = 0; k < 20 && !leftPage(w, path); k++) await sleep(500);
+      mark(1, true, 'sent'); i = 2;
+    } catch (e) {
+      try { if (fr) fr.remove(); } catch (x) {}
+      if (e && e.practice) {
+        mark(i, 'practice', '(practice: filled in and checked, not saved)'); mark(2, 'practice', '(practice: not run)');
+        done('<div style="' + AMBER + '"><b>Practice run finished. Nothing was saved.</b><br>A real run marks ' + esc(row.name) + ' Verified (' + esc(us) + '), saves the line below in Additional Information, then reads the insurance back.<div style="margin-top:6px;font-size:13px;color:#333">' + esc(line) + '</div></div>');
+        return;
+      }
+      if (!pressed) { mark(i, false, 'stopped'); done('<div style="' + RED + '"><b>Stopped.</b> ' + esc(e && e.plain ? e.message : String((e && e.message) || e) + ' Nothing was saved.') + '</div>'); return; }
+    }
+    // What decides is the insurance's own page: up to 10 reads, 1.5 seconds apart.
+    mark(2, null, 'checking');
+    var ok = false;
+    for (var n = 0; n < 10 && !ok; n++) {
+      if (n) await sleep(1500);
+      try {
+        var res = await chotFetch('/payor/' + encodeURIComponent(row.id), { credentials: 'same-origin', headers: { 'X-Requested-With': 'XMLHttpRequest' } });
+        if (res.ok && String(res.url || '').indexOf('/payor/' + row.id) > -1) { var view = parsePayerView(await res.text()); ok = view && view.verified === true; }
+      } catch (x) {}
+    }
+    try { if (fr) fr.remove(); } catch (x) {}
+    mark(2, ok, ok ? 'Verified' : 'not Verified yet');
+    var link = '<a href="/payor/' + esc(row.id) + '/edit" target="_blank" rel="noopener">Open the insurance</a>';
+    if (!ok) { done('<div style="' + RED + '"><b>LightningStep didn\'t confirm it.</b> ' + esc(row.name) + ' does not show as Verified. ' + link + ' and look before you try again.</div>'); return; }
+    done('<div style="' + GREEN + '"><b>Done. ' + esc(row.name) + ' is marked Verified (' + esc(us) + ').</b><div style="margin-top:6px;font-size:14px">Saved in Additional Information: ' + esc(line) + '</div><div style="margin-top:8px">' + link + '. Click <b>Chart check</b> to see what is still missing.</div></div>');
+  }
+
+  return { open: open, busy: function () { return !!state.running; } };
+})();
+
+// ---------- Emergency contact (0.3.0) ----------
+// Adds one emergency contact to a chart: the same New Contact page and fields New patient's step 5 uses
+// (/contact/create/<inquiry>, form action /contact: fname, lname, reltoclient (free text), hphone, cphone, usstate,
+// isemergencycontact). Both phone boxes get the number: the chart's emergency box shows the home and work lines.
+// Seen 6 Dec 2026: opening /contact/create/<inquiry> does not make a contact row by itself (a demo inquiry still had
+// none afterwards). Practice mode still treats it as a save, like every other /create page.
+// The read-back: the chart page lists each contact as /contact/<id>/edit. A new id must show up, and that contact's
+// page must have "Use as Emergency Contact" ticked and the first name she typed.
+var ECN = (function () {
+  var $id = function (id) { return document.getElementById(id); };
+  var sleep = function (ms) { return new Promise(function (r) { setTimeout(r, ms); }); };
+  var esc = function (s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); };
+  var COLOR = '#c2410c';
+  var btnCss = 'padding:9px 16px;border-radius:8px;border:0;background:' + COLOR + ';color:#fff;font-weight:600;cursor:pointer;font-size:15px';
+  var RED = 'background:#fef2f2;border:2px solid #b91c1c;border-radius:8px;padding:10px;margin:8px 0;color:#111';
+  var AMBER = 'background:#fffbeb;border:2px solid #d97706;border-radius:8px;padding:10px;margin:8px 0;color:#111';
+  var GREEN = 'background:#f0fdf4;border:2px solid #166534;border-radius:8px;padding:12px;color:#111';
+  var RELS = ['Mother', 'Father', 'Wife', 'Husband', 'Partner', 'Sister', 'Brother', 'Daughter', 'Son', 'Grandmother', 'Grandfather', 'Aunt', 'Uncle', 'Cousin', 'Friend', 'Sponsor', 'Case Manager'];
+  var state = { running: false };
+  var plain = function (msg) { var e = new Error(msg); e.plain = true; return e; };
+  var inp = function (id, ph, w, extra) { return '<input id="' + id + '" placeholder="' + esc(ph || '') + '"' + (extra || '') + ' style="width:' + (w || '100%') + ';box-sizing:border-box;padding:5px;border:1px solid #bbb;border-radius:6px">'; };
+
+  function box(html) {
+    var b = $id('chot-ecn');
+    if (!b) {
+      b = document.createElement('div'); b.id = 'chot-ecn';
+      b.style.cssText = 'position:fixed;top:40px;left:50%;transform:translateX(-50%);z-index:2147483647;background:#fff;border:3px solid ' + COLOR + ';border-radius:12px;padding:16px;width:min(600px,96vw);max-height:88vh;overflow:auto;font:15px system-ui,"Segoe UI",sans-serif;color:#111;box-shadow:0 8px 30px rgba(0,0,0,.3)';
+      document.body.appendChild(b);
+    }
+    b.innerHTML = '<div style="display:flex;justify-content:space-between;align-items:center"><b style="font-size:18px">Emergency contact</b><button type="button" id="chot-ecn-x" style="font-size:22px;border:0;background:none;cursor:pointer" title="Close">&times;</button></div>' + html;
+    $id('chot-ecn-x').onclick = function () { if (state.running) { alert('Still working. Please wait until it finishes.'); return; } b.remove(); };
+    return b;
+  }
+
+  // The chart page (read once): the inquiry id, the contact ids, and whether an emergency contact shows.
+  async function chart(clientId) {
+    var res = await chotFetch('/client/index/' + encodeURIComponent(clientId) + '?section=finance', { credentials: 'same-origin', headers: { 'X-Requested-With': 'XMLHttpRequest' } });
+    if (!res.ok || String(res.url || '').indexOf('/client/index/' + clientId) < 0) return null;
+    var html = await res.text();
+    return { html: html, inquiryId: (html.match(/\/contact\/create\/(\d+)/) || html.match(/\/inquiry\/show\/(\d+)/) || [])[1] || '', ids: uniq((html.match(/\/contact\/(\d+)\/edit/g) || []).map(function (x) { return x.match(/\d+/)[0]; })), emergency: parseEmergency(html) };
+  }
+
+  async function open() {
+    if (state.running) { alert('Still working. Please wait until it finishes.'); return; }
+    if ($id('chot-ecn')) { $id('chot-ecn').remove(); return; }
+    box('<p style="margin:8px 0">Reading the chart...</p>');
+    var ctx = { clientId: (location.pathname.match(/\/client\/index\/(\d+)/) || [])[1] || '', inquiryId: (location.pathname.match(/\/inquiry\/show\/(\d+)/) || [])[1] || '' };
+    var C = null;
+    try {
+      if (!ctx.clientId) { try { await CK.readAdmission(ctx); } catch (e) {} }
+      if (!ctx.clientId) throw plain('Open the patient\'s chart first, then click Emergency contact.');
+      C = await chart(ctx.clientId);
+      if (!C) throw plain('The chart could not be read. Make sure you are signed in to LightningStep, then click Emergency contact again.');
+      ctx.inquiryId = ctx.inquiryId || C.inquiryId;
+      if (!ctx.inquiryId) throw plain('The chart\'s inquiry could not be found. Nothing was changed. Tell Mendy.');
+    } catch (e) { if ($id('chot-ecn')) box('<p style="margin:8px 0;color:#b91c1c">' + esc(e && e.plain ? e.message : 'The chart could not be read.') + '</p>'); return; }
+    if (!$id('chot-ecn')) return;
+    var has = C.emergency && Array.isArray(C.emergency.list) && C.emergency.list.length > 0;
+    box((has ? '<div style="' + AMBER + '">This chart already has an emergency contact. Add another only if the patient gives you a second one.</div>' : '<p style="margin:6px 0">No emergency contact is on this chart yet.</p>') +
+      '<table style="width:100%;border-collapse:collapse;font-size:14px;margin-top:6px">' +
+      '<tr><td style="padding:4px 8px 4px 0;color:#555;white-space:nowrap">First name</td><td>' + inp('chot-ecn-first', '', '70%') + '</td></tr>' +
+      '<tr><td style="padding:4px 8px 4px 0;color:#555;white-space:nowrap">Last name</td><td>' + inp('chot-ecn-last', '', '70%') + '</td></tr>' +
+      '<tr><td style="padding:4px 8px 4px 0;color:#555;white-space:nowrap">Relationship</td><td>' + inp('chot-ecn-rel', 'Pick or type: Mother, Friend...', '70%', ' list="chot-ecn-rels"') + '<datalist id="chot-ecn-rels">' + RELS.map(function (r) { return '<option value="' + r + '">'; }).join('') + '</datalist></td></tr>' +
+      '<tr><td style="padding:4px 8px 4px 0;color:#555;white-space:nowrap">Phone</td><td>' + inp('chot-ecn-phone', '10 numbers', '40%', ' inputmode="tel"') + '</td></tr>' +
+      '</table>' +
+      '<div style="color:#555;font-size:12px;margin-top:4px">The patient gives you this person. An emergency contact is not a release of information: for that, use the ROI button.</div>' +
+      '<div id="chot-ecn-m" style="margin:10px 0;font-size:14px;color:#555">' + (practiceOn() ? 'Practice mode is on, so nothing will be saved.' : 'Nothing is saved until you click <b>Add emergency contact</b>.') + '</div>' +
+      '<button type="button" id="chot-ecn-go" style="' + btnCss + '">' + (practiceOn() ? 'Practice run (saves nothing)' : 'Add emergency contact') + '</button>');
+    $id('chot-ecn-go').onclick = function () {
+      var f = { first: tc($id('chot-ecn-first').value.trim()), last: tc($id('chot-ecn-last').value.trim()), rel: tc($id('chot-ecn-rel').value.trim()), phone: $id('chot-ecn-phone').value.replace(/\D/g, '') };
+      if (f.phone.length === 11 && f.phone.charAt(0) === '1') f.phone = f.phone.slice(1);
+      var miss = [];
+      if (!f.first) miss.push('first name'); if (!f.last) miss.push('last name'); if (!f.rel) miss.push('relationship');
+      if (f.phone.length !== 10) miss.push('a phone number with 10 numbers');
+      if (miss.length) { $id('chot-ecn-m').innerHTML = '<span style="color:#b91c1c">Fill in: ' + miss.join(', ') + '.</span>'; return; }
+      run(ctx, C, f);
+    };
+  }
+
+  async function run(ctx, C, f) {
+    state.running = true;
+    var steps = ['Fill in the New Contact page', 'Save', 'Read the chart back'];
+    box('<p style="margin:6px 0">' + (practiceOn() ? 'Practice run. Nothing is being saved.' : 'Saving. Don\'t close this box or leave the page.') + '</p><ol style="margin:8px 0 8px 18px;padding:0;line-height:1.8">' + steps.map(function (s, i) { return '<li id="chot-ecn-s' + i + '">' + esc(s) + ' <span></span></li>'; }).join('') + '</ol><div id="chot-ecn-m" style="margin:10px 0"></div>');
+    var mark = function (i, ok, note) { var li = $id('chot-ecn-s' + i); if (!li) return; li.style.color = ok === true ? '#166534' : ok === false ? '#b91c1c' : ok === 'practice' ? '#b45309' : '#111'; li.querySelector('span').textContent = (ok === true ? '✓ ' : ok === false ? '✗ ' : ok === 'practice' ? '' : '… ') + (note || ''); };
+    var done = function (html) { state.running = false; var m = $id('chot-ecn-m'); if (m) m.innerHTML = html; };
+    var who = f.first + ' ' + f.last + ' (' + f.rel + ')';
+    var fr = null, pressed = false, i = 0;
+    try {
+      mark(0, null, 'working');
+      fr = await NP.frame('/contact/create/' + ctx.inquiryId, 'Emergency contact: open the New Contact page and save the contact', ['fname', 'lname', 'reltoclient', 'hphone', 'cphone', 'usstate', 'isemergencycontact']);
+      var w = fr.contentWindow; await NP.idle(w);
+      var $ = w.jQuery;
+      var cf = [].find.call(w.document.forms, function (x) { return /\/contact$/.test(x.getAttribute('action') || ''); });
+      if (!cf) throw plain('The New Contact page did not open. Nothing was saved.');
+      var hid = cf.querySelector('[name="inquiry_id"]');
+      if (!hid || String(hid.value) !== String(ctx.inquiryId)) throw plain('The New Contact page is for another inquiry. Nothing was saved. Tell Mendy.');
+      var sv = function (n, val) { var el = cf.querySelector('[name="' + n + '"]'); if (!el) throw plain('The New Contact page has no "' + n + '" box. Nothing was saved. Tell Mendy.'); $(el).val(val).trigger('input').trigger('change'); };
+      sv('fname', f.first); sv('lname', f.last); sv('reltoclient', f.rel);
+      sv('hphone', f.phone); sv('cphone', f.phone);
+      if (cf.querySelector('[name="usstate"]')) sv('usstate', 'AR');
+      var ec = cf.querySelector('[name="isemergencycontact"]');
+      if (!ec) throw plain('The New Contact page has no "Use as Emergency Contact" box. Nothing was saved. Tell Mendy.');
+      if (!ec.checked) ec.click();
+      await sleep(400);
+      var fd = new FormData(cf), g = function (k) { return String(fd.get(k) || '').trim(); };
+      var bad = [];
+      if (g('fname') !== f.first) bad.push('first name'); if (g('lname') !== f.last) bad.push('last name');
+      if (g('reltoclient') !== f.rel) bad.push('relationship'); if (g('hphone').replace(/\D/g, '') !== f.phone && g('cphone').replace(/\D/g, '') !== f.phone) bad.push('phone');
+      if (!fd.has('isemergencycontact')) bad.push('emergency contact box');
+      if (bad.length) throw plain('The New Contact page did not take: ' + bad.join(', ') + '. Nothing was saved. Tell Mendy.');
+      var sb = [].find.call(cf.querySelectorAll('button,input[type=submit]'), function (b) { return /save/i.test(b.textContent || b.value); });
+      if (!sb) throw plain('The New Contact page has no Save button. Nothing was saved. Tell Mendy.');
+      mark(0, true, 'checked'); i = 1; mark(1, null, 'working');
+      press(sb, 'Emergency contact: save the contact', cf);
+      pressed = true;
+      for (var k = 0; k < 40; k++) { await sleep(500); var u = ''; try { u = w.location.pathname; } catch (x) {} if (u && !/\/contact\/create\//.test(u)) break; }
+      mark(1, true, 'sent'); i = 2;
+    } catch (e) {
+      try { if (fr) fr.remove(); } catch (x) {}
+      if (e && e.practice) {
+        mark(i, 'practice', '(practice: not saved)'); for (var q = i + 1; q < steps.length; q++) mark(q, 'practice', '(practice: not run)');
+        done('<div style="' + AMBER + '"><b>Practice run finished. Nothing was saved.</b><br>A real run adds ' + esc(who) + ', phone ' + esc(f.phone) + ', as the emergency contact on this chart, then reads the chart back.</div>');
+        return;
+      }
+      if (!pressed) { mark(i, false, 'stopped'); done('<div style="' + RED + '"><b>Stopped.</b> ' + esc(e && e.plain ? e.message : String((e && e.message) || e) + ' Nothing was saved.') + '</div>'); return; }
+    }
+    // What decides: a new contact id on the chart page whose own page says emergency contact, with this first name.
+    mark(2, null, 'checking');
+    var okId = '';
+    for (var n = 0; n < 10 && !okId; n++) {
+      if (n) await sleep(1500);
+      try {
+        var C2 = await chart(ctx.clientId);
+        var fresh = C2 ? C2.ids.filter(function (x) { return C.ids.indexOf(x) < 0; }) : [];
+        for (var j = 0; j < fresh.length && !okId; j++) {
+          var r = await chotFetch('/contact/' + fresh[j] + '/edit', { credentials: 'same-origin', headers: { 'X-Requested-With': 'XMLHttpRequest' } });
+          if (!r.ok) continue;
+          var doc = new DOMParser().parseFromString(await r.text(), 'text/html');
+          var e1 = doc.querySelector('[name="isemergencycontact"]'), fn = doc.querySelector('[name="fname"]');
+          if (e1 && e1.hasAttribute('checked') && fn && String(fn.getAttribute('value') || '').trim().toLowerCase() === f.first.toLowerCase()) okId = fresh[j];
+        }
+      } catch (x) {}
+    }
+    try { if (fr) fr.remove(); } catch (x) {}
+    mark(2, !!okId, okId ? 'on the chart' : 'not seen yet');
+    if (!okId) { done('<div style="' + RED + '"><b>LightningStep didn\'t confirm it.</b> The new emergency contact does not show on the chart. Open Contacts on the chart and look before you try again.</div>'); return; }
+    done('<div style="' + GREEN + '"><b>Done. ' + esc(who) + ' is the emergency contact.</b><div style="margin-top:6px">Phone: ' + esc(f.phone) + '.</div><div style="margin-top:8px">Click <b>Chart check</b> to see what is still missing.</div></div>');
+  }
+
+  return { open: open, busy: function () { return !!state.running; } };
+})();
+
+// ---------- Today's list (0.3.0) ----------
+// Read only. Every patient admitted at CrossHope (location 21) on today's census, and what each one still needs:
+// the Primary insurance verified, an emergency contact, and the Release of Information, financial agreement and
+// Telehealth consents signed. Per patient it reads the chart page (insurance table and emergency box), the admissions
+// list (for the open episode) and the consent list, three reads, a few patients at a time. The rules are Chart
+// check's own (evaluateChart), so both buttons always agree. Consent titles and contact names are never shown.
+var TODAY = (function () {
+  var $id = function (id) { return document.getElementById(id); };
+  var esc = function (s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); };
+  var strip = DCH.strip;
+  var COLOR = '#9333ea';
+  var WANT = ['payer', 'emergency-contact', 'consent-roi', 'consent-financial', 'consent-telehealth'];
+  var SHORT = { 'emergency-contact': 'No emergency contact', 'consent-roi': 'ROI not signed', 'consent-financial': 'Financial agreement not signed', 'consent-telehealth': 'Telehealth consent not signed' };
+  var CHECK = { payer: 'Insurance: check it', 'emergency-contact': 'Emergency contact: check it', 'consent-roi': 'ROI: check it', 'consent-financial': 'Financial agreement: check it', 'consent-telehealth': 'Telehealth consent: check it' };
+  var running = false;
+
+  // One short tag for one Chart check row that is not done.
+  function tag(it) {
+    if (it.status === 'warn') return CHECK[it.id] || it.label;
+    if (it.id === 'payer') return /not marked verified/i.test(it.detail) ? 'Insurance not verified' : /primary/i.test(it.detail) ? 'No Primary insurance' : 'No insurance';
+    return SHORT[it.id] || it.label;
+  }
+
+  async function onePatient(r) {
+    var cid = String(r.client_id || ''), inq = String(r.inquiry_id || '');
+    var safe = function (p) { return Promise.resolve().then(p).catch(function () { return { unknown: true }; }); };
+    var html = await safe(async function () {
+      var res = await chotFetch('/client/index/' + encodeURIComponent(cid) + '?section=finance', { credentials: 'same-origin', headers: { 'X-Requested-With': 'XMLHttpRequest' } });
+      return res.ok && String(res.url || '').indexOf('/client/index/' + cid) > -1 ? res.text() : null;
+    });
+    var payers = { unknown: true }, contacts = { unknown: true };
+    if (typeof html === 'string') {
+      var rows = parsePayerRows(html);
+      if (rows && !rows.some(function (x) { return x.active === null; })) payers = { count: rows.length, censusPayerName: strip(r.payor), list: rows.filter(function (x) { return x.active === true; }).map(function (x) { return { name: x.name, primary: x.primary, verified: x.listVerified, hasMemberId: null }; }) };
+      contacts = parseEmergency(html);
+    }
+    var consents = await safe(async function () {
+      var adm = await DCH.post('/admission/getadmissionsdatatable', { inquiry_id: inq, client_id: cid, profile: 'client', draw: 1 });
+      var open = adm && Array.isArray(adm.data) ? adm.data.filter(function (a) { return /admitted/i.test(strip(a.status)); })[0] : null;
+      var ep = open ? strip(open.episode_id) : '';
+      if (!/^\d+$/.test(ep)) return { unknown: true };
+      var j = await DCH.post('/listconsent/getconsents', { inquiry_id: inq, clientId: cid, episode_id: ep, filterByEntity: 1 });
+      return j && !j.practice ? parseConsents(j) : { unknown: true };
+    });
+    var items = evaluateChart({ ids: { clientId: cid, inquiryId: inq }, admission: { admitted: true, program: strip(r.pgmname), since: strip(r.datepgmadmission), payerName: strip(r.payor), openAdmission: true }, payers: payers, contacts: contacts, allergies: { unknown: true }, diagnosis: { unknown: true }, consents: consents, appointments: { unknown: true } });
+    var need = items.filter(function (it) { return WANT.indexOf(it.id) > -1 && it.status !== 'ok'; });
+    var nm = String(r.lnamefname || '').split('|');
+    return { cid: cid, name: (tc(strip(nm[1] || '')) + ' ' + tc(strip(nm[0] || ''))).trim() || '(no name)', program: isOutpatient(strip(r.pgmname)) ? 'OP' : strip(r.pgmname), since: strip(r.datepgmadmission), need: need };
+  }
+
+  async function open() {
+    var old = $id('chot-today');
+    if (old) { if (!running) old.remove(); return; }
+    var b = document.createElement('div'); b.id = 'chot-today';
+    b.style.cssText = 'position:fixed;top:40px;left:50%;transform:translateX(-50%);z-index:2147483647;background:#fff;border:3px solid ' + COLOR + ';border-radius:12px;padding:16px;width:min(860px,96vw);max-height:88vh;overflow:auto;font:15px system-ui,"Segoe UI",sans-serif;color:#111;box-shadow:0 8px 30px rgba(0,0,0,.3)';
+    b.innerHTML = '<div style="display:flex;justify-content:space-between;align-items:center"><b style="font-size:18px">Today\'s list</b><span><button type="button" id="chot-today-again" style="border:1px solid #ccc;background:#fff;border-radius:6px;padding:4px 10px;cursor:pointer;margin-right:6px">Check again</button><button type="button" id="chot-today-x" style="font-size:22px;border:0;background:none;cursor:pointer" title="Close">&times;</button></span></div>' +
+      '<div id="chot-today-body" style="margin-top:8px"></div>' +
+      '<div style="margin-top:10px;color:#555;font-size:13px">This only reads. It changes nothing. Open a chart, then use Verify insurance, Emergency contact or ROI to fix it. Consents are signed on the chart.</div>';
+    document.body.appendChild(b);
+    $id('chot-today-x').onclick = function () { if (running) return; b.remove(); };
+    $id('chot-today-again').onclick = function () { if (!running) go(); };
+    go();
+  }
+
+  async function go() {
+    var body = $id('chot-today-body'); if (!body) return;
+    running = true;
+    body.textContent = 'Reading the census...';
+    try {
+      var cen = await DCH.post('/home/census', { draw: 1, start: 0, length: 2000, 'programfilter[]': 0 });
+      if (!cen || !Array.isArray(cen.data)) throw new Error('census');
+      var seen = {}, rows = cen.data.filter(function (r) {
+        var k = String(r.client_id || '');
+        if (!k || seen[k] || String(r.isdc) === '1' || !/Cross Hope/i.test(strip(r.location))) return false;
+        seen[k] = 1; return true;
+      });
+      if (!rows.length) { body.textContent = 'No one is admitted at CrossHope on today\'s census.'; running = false; return; }
+      var out = new Array(rows.length), next = 0, doneN = 0;
+      var worker = async function () {
+        while (next < rows.length) {
+          var n = next++;
+          try { out[n] = await onePatient(rows[n]); } catch (e) { out[n] = { cid: String(rows[n].client_id), name: '(could not read)', program: '', need: [{ id: 'x', status: 'warn', label: 'Could not read this chart' }] }; }
+          doneN++; if ($id('chot-today-body')) body.textContent = 'Checking ' + rows.length + ' patients: ' + doneN + ' done...';
+        }
+      };
+      await Promise.all([worker(), worker(), worker(), worker()]);
+      if (!$id('chot-today-body')) { running = false; return; }
+      render(body, out);
+    } catch (e) {
+      body.textContent = 'The census could not be read. Make sure you are signed in to LightningStep, then click Check again.';
+    }
+    running = false;
+  }
+
+  function render(body, list) {
+    var need = list.filter(function (p) { return p.need.length; });
+    need.sort(function (a, b) { var ma = a.need.filter(function (x) { return x.status === 'missing'; }).length, mb = b.need.filter(function (x) { return x.status === 'missing'; }).length; return mb - ma || a.name.localeCompare(b.name); });
+    var good = list.length - need.length;
+    var chip = function (it) { var red = it.status === 'missing'; return '<span style="display:inline-block;margin:2px 4px 2px 0;padding:2px 8px;border-radius:10px;font-size:13px;font-weight:600;background:' + (red ? '#fef2f2' : '#fffbeb') + ';color:' + (red ? '#b91c1c' : '#b45309') + ';border:1px solid ' + (red ? '#fca5a5' : '#fcd34d') + '">' + esc(tag(it)) + '</span>'; };
+    body.innerHTML = '<div style="font-weight:600;margin:4px 0 10px">' + list.length + ' patients admitted at CrossHope. ' + (need.length ? need.length + ' need something' : 'Nothing to fix') + ', ' + good + ' have everything on this list.</div>' +
+      (need.length ? '<table style="width:100%;border-collapse:collapse;font-size:14px"><tr>' + ['Patient', 'Program', 'What is missing'].map(function (h) { return '<th style="text-align:left;padding:4px 10px 4px 0;color:#555;font-weight:600">' + h + '</th>'; }).join('') + '</tr>' +
+        need.map(function (p) { return '<tr><td style="padding:6px 10px 6px 0;border-top:1px solid #e5e7eb;white-space:nowrap"><a href="/client/index/' + esc(p.cid) + '" style="color:' + COLOR + ';font-weight:600">' + esc(p.name) + '</a></td><td style="padding:6px 10px 6px 0;border-top:1px solid #e5e7eb">' + esc(p.program) + '</td><td style="padding:6px 0;border-top:1px solid #e5e7eb">' + p.need.map(chip).join('') + '</td></tr>'; }).join('') + '</table>' : '') +
+      '<div style="margin-top:8px;color:#555;font-size:13px">Red: missing. Amber: the tool could not tell, so open the chart and look.</div>';
+  }
+
+  return { open: open };
 })();
 
   } // end of lightningStep()

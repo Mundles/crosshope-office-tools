@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         CrossHope Office Tools
 // @namespace    https://crosshopetreatment.com/office-tools
-// @version      0.3.1
+// @version      0.3.2
 // @description  CrossHope office helpers for LightningStep: New patient (PHP, IOP or Outpatient, from the Teams VOB), Chart check, Insurance (a changed insurance), Verify insurance, Emergency contact, Today's list, Discharge, ROI, New letter (CrossHope letterhead in Word) and Help.
 // @author       CrossHope
 // @match        https://chtc.lightningstep.com/*
@@ -28,9 +28,16 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.3.1';
+  var VERSION = '0.3.2';
   // Written into LightningStep notes so the record shows which tool made the entry.
   var TOOL = 'Office Tools';
+
+  // 0.3.2: the VOB chat in Teams ("Crosshope VOB-Insurance-Billing"). A Teams deep link to the chat by its id
+  // (Graph chat id, read 6 Dec 2026). It opens the chat in the Teams app or Teams on the web, only for a member of the chat.
+  var VOB_CHAT_URL = 'https://teams.microsoft.com/l/chat/19:b36af377887d40d4b00855c88b302315@thread.v2/conversations';
+  function vobChatLink(text) {
+    return '<a href="' + VOB_CHAT_URL + '" target="_blank" rel="noopener" class="chot-vob-link" style="color:#4f46e5;text-decoration:underline;font-weight:600">' + (text || 'Open the VOB chat in Teams') + '</a>';
+  }
 
   // Training clips. Paste each clip's link between the quotes when it is ready.
   const CLIPS = {
@@ -1286,7 +1293,7 @@ var NP = (function () {
   function paste(mode) {
     state = { vob: null, pre: null, running: false, mode: mode };
     if (mode === 'OP') {
-      box('<p style="margin:8px 0">1. Paste the newest VOB message from the VOB chat in Teams.</p>' +
+      box('<p style="margin:8px 0">1. Paste the newest VOB message from the VOB chat in Teams. ' + vobChatLink() + '</p>' +
         '<textarea id="chot-np-v" rows="6" style="width:100%;box-sizing:border-box;border:2px solid #99f6e4;border-radius:8px;padding:8px" placeholder="Paste the VOB here (Ctrl+V)"></textarea>' +
         '<div id="chot-np-m" style="margin:10px 0;color:#555;font-size:14px">Outpatient has no prescreen. The VOB is used for name, date of birth, address and insurance. You fill in the rest on the next screen.</div>' +
         '<button type="button" id="chot-np-go" style="' + btnCss + '">Check and review</button>' +
@@ -1297,7 +1304,7 @@ var NP = (function () {
       $id('chot-np-home').onclick = openWizard;
       return;
     }
-    box('<p style="margin:8px 0">1. In Teams, open the VOB reply in <b>Crosshope VOB-Insurance-Billing</b>, select the whole message, copy it, and paste it here.</p>' +
+    box('<p style="margin:8px 0">1. In Teams, open the VOB reply in <b>Crosshope VOB-Insurance-Billing</b>, select the whole message, copy it, and paste it here. ' + vobChatLink() + '</p>' +
       '<textarea id="chot-np-v" rows="5" style="width:100%;box-sizing:border-box;border:2px solid #99f6e4;border-radius:8px;padding:8px" placeholder="Paste the VOB here (Ctrl+V)"></textarea>' +
       '<p style="margin:12px 0 6px">2. Drop the prescreen PDF here (from the Outlook email or OneDrive).</p>' +
       '<div id="chot-np-d" style="border:2px dashed #0f766e;border-radius:8px;padding:18px;text-align:center;color:#0f766e;cursor:pointer">Drop the prescreen PDF here, or click to pick it</div>' +
@@ -1894,7 +1901,7 @@ var NP = (function () {
       '<div style="margin-top:8px"><a href="/client/index/' + made.client + '">Open the chart</a>, then click <b>Chart check</b> to see what is still missing.</div>' +
       '<div style="margin-top:10px;padding-top:8px;border-top:1px solid #86efac"><b>Message for the VOB chat</b> <button type="button" id="chot-np-copy" style="margin-left:8px;padding:4px 14px;border-radius:6px;border:0;background:#0f766e;color:#fff;font-weight:600;cursor:pointer">Copy</button>' +
       '<textarea id="chot-np-msg" readonly rows="10" style="display:block;width:100%;box-sizing:border-box;margin-top:6px;font:13px ui-monospace,Consolas,monospace;border:1px solid #bbb;border-radius:6px;padding:6px;background:#fff;color:#111">' + esc(msg) + '</textarea>' +
-      '<div style="color:#555;font-size:13px;margin-top:4px">Click Copy, then paste it in the VOB chat in Teams.</div></div></div>';
+      '<div style="color:#555;font-size:13px;margin-top:4px">Click Copy, then paste it in the VOB chat in Teams. ' + vobChatLink() + '</div></div></div>';
   }
 
   return { openWizard: openWizard, frame: frame, idle: idle, payerStep: payerStep, statusLine: statusLine, popupNo: popupNo, CT: CT, busy: function () { return !!(state && state.running); } };
@@ -2465,7 +2472,7 @@ var INS = (function () {
   function first(P) {
     box('<p style="margin:6px 0">' + esc(P.name) + ' is in <b>' + esc(P.program) + '</b>.</p>' +
       '<p style="margin:10px 0 4px"><b>Insurance on the chart now</b></p>' + rowsHtml(P.rows) +
-      '<p style="margin:12px 0 6px">1. Paste the newest VOB message from the VOB chat in Teams.</p>' +
+      '<p style="margin:12px 0 6px">1. Paste the newest VOB message from the VOB chat in Teams. ' + vobChatLink() + '</p>' +
       '<textarea id="chot-ins-v" rows="6" style="width:100%;box-sizing:border-box;border:2px solid #a5f3fc;border-radius:8px;padding:8px" placeholder="Paste the VOB here (Ctrl+V)"></textarea>' +
       '<div id="chot-ins-m" style="margin:10px 0;color:#555;font-size:14px">The VOB must be for this patient. Nothing is saved until you have checked the next screen.</div>' +
       '<button type="button" id="chot-ins-go" style="' + btnCss + '">Check and review</button>');
@@ -2686,7 +2693,7 @@ var INS = (function () {
       '<div style="margin-top:8px">Upload the new card: Scanned Documents, category Insurance.' + (epi ? ' <a href="/exdoc/index/' + esc(String(inq)) + '/0/' + esc(String(epi)) + '" target="_blank" rel="noopener" style="color:#0e7490;text-decoration:underline;font-weight:600">Open Scanned Documents</a>' : '') + '</div>' +
       '<div style="margin-top:10px;padding-top:8px;border-top:1px solid #86efac"><b>Message for the VOB chat</b> <button type="button" id="chot-ins-copy" style="margin-left:8px;padding:4px 14px;border-radius:6px;border:0;background:#0e7490;color:#fff;font-weight:600;cursor:pointer">Copy</button>' +
       '<textarea id="chot-ins-msg" readonly rows="9" style="display:block;width:100%;box-sizing:border-box;margin-top:6px;font:13px ui-monospace,Consolas,monospace;border:1px solid #bbb;border-radius:6px;padding:6px;background:#fff;color:#111">' + esc(msg) + '</textarea>' +
-      '<div style="color:#555;font-size:13px;margin-top:4px">Click Copy, then paste it in the VOB chat in Teams.</div></div></div>');
+      '<div style="color:#555;font-size:13px;margin-top:4px">Click Copy, then paste it in the VOB chat in Teams. ' + vobChatLink() + '</div></div></div>');
     wireCopy($id('chot-ins-copy'), $id('chot-ins-msg'));
   }
 
@@ -2765,7 +2772,7 @@ var VER = (function () {
       (allDone ? '<div style="' + AMBER + '">Every active insurance on this chart is already Verified. Pick one only to verify it again.</div>' : '') +
       '<table style="border-collapse:collapse;font-size:14px;width:100%"><tr>' + ['', 'Insurance', 'Priority', 'Verified now'].map(function (h) { return '<th style="text-align:left;padding:4px 10px 4px 0;color:#555;font-weight:600">' + h + '</th>'; }).join('') + '</tr>' +
       active.map(function (r) { return '<tr><td style="padding:4px 8px 4px 0;border-top:1px solid #e5e7eb"><input type="radio" name="chot-ver-pick" value="' + esc(r.id) + '"' + (pre && pre.id === r.id ? ' checked' : '') + '></td>' + [r.name || '(no name)', r.priority || '?', r.listVerified === true ? 'Yes' : r.listVerified === false ? 'No' : '?'].map(function (c) { return '<td style="padding:4px 10px 4px 0;border-top:1px solid #e5e7eb">' + esc(c) + '</td>'; }).join('') + '</tr>'; }).join('') + '</table>' +
-      '<p style="margin:12px 0 4px">Paste the VOB message from Teams (if you have it). It fills in the boxes below.</p>' +
+      '<p style="margin:12px 0 4px">Paste the VOB message from Teams (if you have it). It fills in the boxes below. ' + vobChatLink() + '</p>' +
       '<textarea id="chot-ver-v" rows="3" style="width:100%;box-sizing:border-box;border:2px solid #bae6fd;border-radius:8px;padding:8px" placeholder="Paste the VOB here (Ctrl+V), then click Fill in"></textarea>' +
       '<button type="button" id="chot-ver-fill" style="margin-top:4px;padding:5px 12px;border-radius:6px;border:1px solid ' + COLOR + ';background:#fff;color:' + COLOR + ';font-weight:600;cursor:pointer">Fill in from the VOB</button>' +
       '<table style="width:100%;border-collapse:collapse;font-size:14px;margin-top:10px">' +

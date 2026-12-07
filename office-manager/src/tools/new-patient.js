@@ -47,7 +47,7 @@ var NP = (function () {
   function paste(mode) {
     state = { vob: null, pre: null, running: false, mode: mode };
     if (mode === 'OP') {
-      box('<p style="margin:8px 0">1. Paste the newest VOB message from the VOB chat in Teams.</p>' +
+      box('<p style="margin:8px 0">1. Paste the newest VOB message from the VOB chat in Teams. ' + vobChatLink() + '</p>' +
         '<textarea id="chot-np-v" rows="6" style="width:100%;box-sizing:border-box;border:2px solid #99f6e4;border-radius:8px;padding:8px" placeholder="Paste the VOB here (Ctrl+V)"></textarea>' +
         '<div id="chot-np-m" style="margin:10px 0;color:#555;font-size:14px">Outpatient has no prescreen. The VOB is used for name, date of birth, address and insurance. You fill in the rest on the next screen.</div>' +
         '<button type="button" id="chot-np-go" style="' + btnCss + '">Check and review</button>' +
@@ -58,7 +58,7 @@ var NP = (function () {
       $id('chot-np-home').onclick = openWizard;
       return;
     }
-    box('<p style="margin:8px 0">1. In Teams, open the VOB reply in <b>Crosshope VOB-Insurance-Billing</b>, select the whole message, copy it, and paste it here.</p>' +
+    box('<p style="margin:8px 0">1. In Teams, open the VOB reply in <b>Crosshope VOB-Insurance-Billing</b>, select the whole message, copy it, and paste it here. ' + vobChatLink() + '</p>' +
       '<textarea id="chot-np-v" rows="5" style="width:100%;box-sizing:border-box;border:2px solid #99f6e4;border-radius:8px;padding:8px" placeholder="Paste the VOB here (Ctrl+V)"></textarea>' +
       '<p style="margin:12px 0 6px">2. Drop the prescreen PDF here (from the Outlook email or OneDrive).</p>' +
       '<div id="chot-np-d" style="border:2px dashed #0f766e;border-radius:8px;padding:18px;text-align:center;color:#0f766e;cursor:pointer">Drop the prescreen PDF here, or click to pick it</div>' +
@@ -655,7 +655,7 @@ var NP = (function () {
       '<div style="margin-top:8px"><a href="/client/index/' + made.client + '">Open the chart</a>, then click <b>Chart check</b> to see what is still missing.</div>' +
       '<div style="margin-top:10px;padding-top:8px;border-top:1px solid #86efac"><b>Message for the VOB chat</b> <button type="button" id="chot-np-copy" style="margin-left:8px;padding:4px 14px;border-radius:6px;border:0;background:#0f766e;color:#fff;font-weight:600;cursor:pointer">Copy</button>' +
       '<textarea id="chot-np-msg" readonly rows="10" style="display:block;width:100%;box-sizing:border-box;margin-top:6px;font:13px ui-monospace,Consolas,monospace;border:1px solid #bbb;border-radius:6px;padding:6px;background:#fff;color:#111">' + esc(msg) + '</textarea>' +
-      '<div style="color:#555;font-size:13px;margin-top:4px">Click Copy, then paste it in the VOB chat in Teams.</div></div></div>';
+      '<div style="color:#555;font-size:13px;margin-top:4px">Click Copy, then paste it in the VOB chat in Teams. ' + vobChatLink() + '</div></div></div>';
   }
 
   return { openWizard: openWizard, frame: frame, idle: idle, payerStep: payerStep, statusLine: statusLine, popupNo: popupNo, CT: CT, busy: function () { return !!(state && state.running); } };

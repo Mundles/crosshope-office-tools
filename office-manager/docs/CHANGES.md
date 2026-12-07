@@ -1,5 +1,9 @@
 # Office Tools: changes
 
+## 0.3.2 (6 Dec 2026, about 11:30 PM ET)
+
+- New patient, Insurance and Verify insurance have an "Open the VOB chat in Teams" link where they ask for the VOB, and next to "Message for the VOB chat". It is a Teams deep link to Crosshope VOB-Insurance-Billing by its chat id. It opens only for a member of that chat.
+
 ## 0.3.1 (6 Dec 2026, late evening)
 
 - Help points to the new training clip 21 ("The Office Tools buttons", folder 6) for Today's list, Verify insurance, Emergency contact, New letter and practice mode. No other change.

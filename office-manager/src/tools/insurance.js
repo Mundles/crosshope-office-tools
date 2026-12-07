@@ -76,7 +76,7 @@ var INS = (function () {
   function first(P) {
     box('<p style="margin:6px 0">' + esc(P.name) + ' is in <b>' + esc(P.program) + '</b>.</p>' +
       '<p style="margin:10px 0 4px"><b>Insurance on the chart now</b></p>' + rowsHtml(P.rows) +
-      '<p style="margin:12px 0 6px">1. Paste the newest VOB message from the VOB chat in Teams.</p>' +
+      '<p style="margin:12px 0 6px">1. Paste the newest VOB message from the VOB chat in Teams. ' + vobChatLink() + '</p>' +
       '<textarea id="chot-ins-v" rows="6" style="width:100%;box-sizing:border-box;border:2px solid #a5f3fc;border-radius:8px;padding:8px" placeholder="Paste the VOB here (Ctrl+V)"></textarea>' +
       '<div id="chot-ins-m" style="margin:10px 0;color:#555;font-size:14px">The VOB must be for this patient. Nothing is saved until you have checked the next screen.</div>' +
       '<button type="button" id="chot-ins-go" style="' + btnCss + '">Check and review</button>');
@@ -297,7 +297,7 @@ var INS = (function () {
       '<div style="margin-top:8px">Upload the new card: Scanned Documents, category Insurance.' + (epi ? ' <a href="/exdoc/index/' + esc(String(inq)) + '/0/' + esc(String(epi)) + '" target="_blank" rel="noopener" style="color:#0e7490;text-decoration:underline;font-weight:600">Open Scanned Documents</a>' : '') + '</div>' +
       '<div style="margin-top:10px;padding-top:8px;border-top:1px solid #86efac"><b>Message for the VOB chat</b> <button type="button" id="chot-ins-copy" style="margin-left:8px;padding:4px 14px;border-radius:6px;border:0;background:#0e7490;color:#fff;font-weight:600;cursor:pointer">Copy</button>' +
       '<textarea id="chot-ins-msg" readonly rows="9" style="display:block;width:100%;box-sizing:border-box;margin-top:6px;font:13px ui-monospace,Consolas,monospace;border:1px solid #bbb;border-radius:6px;padding:6px;background:#fff;color:#111">' + esc(msg) + '</textarea>' +
-      '<div style="color:#555;font-size:13px;margin-top:4px">Click Copy, then paste it in the VOB chat in Teams.</div></div></div>');
+      '<div style="color:#555;font-size:13px;margin-top:4px">Click Copy, then paste it in the VOB chat in Teams. ' + vobChatLink() + '</div></div></div>');
     wireCopy($id('chot-ins-copy'), $id('chot-ins-msg'));
   }
 

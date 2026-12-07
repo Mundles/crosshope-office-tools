@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         CrossHope Office Tools
 // @namespace    https://crosshopetreatment.com/office-tools
-// @version      0.3.1
+// @version      0.3.2
 // @description  CrossHope office helpers for LightningStep: New patient (PHP, IOP or Outpatient, from the Teams VOB), Chart check, Insurance (a changed insurance), Verify insurance, Emergency contact, Today's list, Discharge, ROI, New letter (CrossHope letterhead in Word) and Help.
 // @author       CrossHope
 // @match        https://chtc.lightningstep.com/*
@@ -28,9 +28,16 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.3.1';
+  var VERSION = '0.3.2';
   // Written into LightningStep notes so the record shows which tool made the entry.
   var TOOL = 'Office Tools';
+
+  // 0.3.2: the VOB chat in Teams ("Crosshope VOB-Insurance-Billing"). A Teams deep link to the chat by its id
+  // (Graph chat id, read 6 Dec 2026). It opens the chat in the Teams app or Teams on the web, only for a member of the chat.
+  var VOB_CHAT_URL = 'https://teams.microsoft.com/l/chat/19:b36af377887d40d4b00855c88b302315@thread.v2/conversations';
+  function vobChatLink(text) {
+    return '<a href="' + VOB_CHAT_URL + '" target="_blank" rel="noopener" class="chot-vob-link" style="color:#4f46e5;text-decoration:underline;font-weight:600">' + (text || 'Open the VOB chat in Teams') + '</a>';
+  }
 
   // Training clips. Paste each clip's link between the quotes when it is ready.
   const CLIPS = {

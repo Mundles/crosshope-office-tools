@@ -30,8 +30,10 @@ office-manager/
 | `src/shared/chart-readers.js` | Reads LightningStep's answers: insurance table, insurance page, emergency box, diagnosis, consents, appointments |
 | `src/shared/chart-rules.js` | Chart check's rules (`evaluateChart`). Today's list uses the same rules |
 | `src/shared/pdf-reader.js` | Reads the prescreen PDF with no outside code |
+| `src/shared/attendance-rules.js` | Reads the Attendance page's lists, the day's group sessions and a session's list (marks, notes); joins them by name. The same code is in LS Forms 2.4.0 |
 | `src/tools/new-patient.js` | **New patient**: inquiry (with How did you hear and the referral source), insurance, admission, allergies, emergency contact |
 | `src/tools/todays-list.js` | **Today's list** (read only): admitted PHP, IOP and OP patients who still need insurance verified, an emergency contact or consents |
+| `src/tools/attendance.js` | **Attendance**: front-desk check-in for PHP and IOP (and Undo) |
 | `src/tools/chart-check.js` | **Chart check** (read only): what one chart still needs |
 | `src/tools/insurance.js` | **Insurance**: a changed insurance, from the newest VOB |
 | `src/tools/verify-insurance.js` | **Verify insurance**: marks a Pending insurance Verified when the VOB is done |
@@ -46,6 +48,7 @@ office-manager/
 |---|---|---|
 | New patient | census, open inquiries (duplicate check), referral source search `/cm/searchcmperson` | `/ice/create` (inquiry, How did you hear, referral source), `/payor/create/<inq>/<ep>`, `/admission/create/<inq>`, allergies on the chart, `/contact/create/<inq>` |
 | Today's list | census, each chart's insurance table and emergency box, admissions list, consent list (every episode) | nothing |
+| Attendance | `/attendance/enrolleddatatable` and `/attendance/attendeddatatable` (the Attendance page's lists), `/groupsession/listsupervisor` (the day's groups), `/groupsession/<id>/edit` (who is on the group list, Connie's marks), today's census | `POST /attendance/markattended` (Check in), `DELETE /attendance/unmarkattended/<census id>` (Undo), `POST /groupsession/enrollclient` (adds a missing patient to the group list) |
 | Chart check | the same, plus allergies, diagnosis, appointments | nothing |
 | Insurance | census, the chart's insurance table | `/payor/create/<inq>/<ep>`, the old insurance's `/payor/<id>/edit` |
 | Verify insurance | the chart's insurance table, the insurance's own page | `/payor/<id>/edit` (status Verified, the verified box, status note, Additional Information, rep, call reference) |

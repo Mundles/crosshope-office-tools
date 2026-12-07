@@ -1,5 +1,18 @@
 # Office Tools: changes
 
+## 0.4.0 (7 Dec 2026, about 4:30 PM ET): Attendance
+
+New button
+- **Attendance** (on every page, green). The PHP and IOP patients on the census for a day (today unless she picks another day), each with **Check in** or **Undo**, and what Connie has marked in the group.
+- **Check in** does what LightningStep's Attendance page "+" does (`POST /attendance/markattended {census_id, service_id}`): the census day is marked attended and one attendance row is made under her name. That row is what the biller sees in the Charges Queue. When Connie later marks the patient Present in group, LightningStep reuses this row (no second charge). If Connie marks them Absent, LightningStep takes the row and the census mark away.
+- Check in also puts the patient on that day's group list (`/groupsession/enrollclient`) when they're missing from it, so Connie sees them in her session.
+- **Undo** takes the census mark and the attendance row away (`DELETE /attendance/unmarkattended/<census id>`, the Attendance page's own route; its button isn't drawn on screen). Refused once the day is billed ("Billed") or once Connie has marked the patient Present in group.
+- It never marks the group and never writes a note: those are Connie's (LS Forms 2.4.0, Group attendance).
+- Practice mode guards every check-in, undo and group-list add. The two new reads (the Attendance page's list and the day's group sessions) are on the read-only list.
+- Only the newest read is shown: changing the day while a list loads can't leave the old day's list on screen (found in the test). The box says which day it shows.
+
+Tested 7 Dec 2026 on the Demo patient (Demo W., 12/1 IOP) in the Playwright Chrome, read back from the tables after each step: Check in made attendance row 3811 and census 1; Undo retired 3811 and set census 0. A first try landed on today (the cached script without the newest-read fix): row 3810 was made for 12/7 and removed with the connector's attendance_unmark.
+
 ## 0.3.3 (6 Dec 2026, about 11:35 PM ET), from the test under Tamara's own login
 
 - Emergency contact: Phone now comes before Relationship. On her PC the Relationship suggestion list opened over the Phone box, and the phone number went into Relationship.

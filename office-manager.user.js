@@ -3387,7 +3387,8 @@ var ATT = (function () {
   function draw() {
     var b = $id('chot-att'); if (!b) return;
     var body = $id('chot-att-body');
-    var html = state.msg ? '<div id="chot-att-msg" style="margin:6px 0;padding:8px 10px;border-radius:8px;background:#f1f5f9">' + state.msg + '</div>' : '';
+    var html = '<div id="chot-att-day" data-day="' + esc(state.date) + '" style="margin-top:6px;color:#111">Showing <b>' + esc(usDate(state.date)) + '</b></div>';
+    html += state.msg ? '<div id="chot-att-msg" style="margin:6px 0;padding:8px 10px;border-radius:8px;background:#f1f5f9">' + state.msg + '</div>' : '';
     ['PHP', 'IOP'].forEach(function (p) {
       var rows = state.rows[p] || [];
       var done = rows.filter(function (r) { return r.attended; }).length, all = rows.filter(function (r) { return !r.notOnCensus; }).length;

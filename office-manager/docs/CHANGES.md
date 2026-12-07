@@ -1,5 +1,11 @@
 # Office Tools: changes
 
+## 0.3.3 (6 Dec 2026, about 11:35 PM ET), from the test under Tamara's own login
+
+- Emergency contact: Phone now comes before Relationship. On her PC the Relationship suggestion list opened over the Phone box, and the phone number went into Relationship.
+- Verify insurance: the result filled in from the VOB ends with a space, so words she adds are not stuck to it. The saved text is trimmed as before.
+- Help, New letter: if SharePoint shows "Something went wrong" the first time, close that tab and click New letter again. Seen once on her PC on the first sign-in to SharePoint; the second click opened the letter.
+
 ## 0.3.2 (6 Dec 2026, about 11:30 PM ET)
 
 - New patient, Insurance and Verify insurance have an "Open the VOB chat in Teams" link where they ask for the VOB, and next to "Message for the VOB chat". It is a Teams deep link to Crosshope VOB-Insurance-Billing by its chat id. It opens only for a member of that chat.

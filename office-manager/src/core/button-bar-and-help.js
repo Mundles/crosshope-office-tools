@@ -75,7 +75,7 @@
       ['Emergency contact', 'contact', 'Adds an emergency contact to the chart: the name, the relationship and the phone. Open the chart first.'],
       ['Discharge', 'discharge', 'Discharges a patient who has left. You pick why and when.'],
       ['ROI', 'roi', 'Starts a Release of Information for a patient. You fill in who it goes to and get it signed.'],
-      ['New letter', 'newLetter', 'Opens a new letter on CrossHope letterhead in Word.'],
+      ['New letter', 'newLetter', 'Opens a new letter on CrossHope letterhead in Word. If SharePoint shows "Something went wrong" the first time, close that tab and click New letter again.'],
       ['Practice mode', 'practice', 'Lets you try the buttons. They save nothing while it is on.']
     ];
     var head = document.createElement('div');

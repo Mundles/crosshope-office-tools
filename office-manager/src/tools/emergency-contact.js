@@ -60,8 +60,9 @@ var ECN = (function () {
       '<table style="width:100%;border-collapse:collapse;font-size:14px;margin-top:6px">' +
       '<tr><td style="padding:4px 8px 4px 0;color:#555;white-space:nowrap">First name</td><td>' + inp('chot-ecn-first', '', '70%') + '</td></tr>' +
       '<tr><td style="padding:4px 8px 4px 0;color:#555;white-space:nowrap">Last name</td><td>' + inp('chot-ecn-last', '', '70%') + '</td></tr>' +
-      '<tr><td style="padding:4px 8px 4px 0;color:#555;white-space:nowrap">Relationship</td><td>' + inp('chot-ecn-rel', 'Pick or type: Mother, Friend...', '70%', ' list="chot-ecn-rels"') + '<datalist id="chot-ecn-rels">' + RELS.map(function (r) { return '<option value="' + r + '">'; }).join('') + '</datalist></td></tr>' +
+      // 0.3.3: Phone comes before Relationship. On her PC the Relationship suggestion list covered the Phone box.
       '<tr><td style="padding:4px 8px 4px 0;color:#555;white-space:nowrap">Phone</td><td>' + inp('chot-ecn-phone', '10 numbers', '40%', ' inputmode="tel"') + '</td></tr>' +
+      '<tr><td style="padding:4px 8px 4px 0;color:#555;white-space:nowrap">Relationship</td><td>' + inp('chot-ecn-rel', 'Pick or type: Mother, Friend...', '70%', ' list="chot-ecn-rels"') + '<datalist id="chot-ecn-rels">' + RELS.map(function (r) { return '<option value="' + r + '">'; }).join('') + '</datalist></td></tr>' +
       '</table>' +
       '<div style="color:#555;font-size:12px;margin-top:4px">The patient gives you this person. An emergency contact is not a release of information: for that, use the ROI button.</div>' +
       '<div id="chot-ecn-m" style="margin:10px 0;font-size:14px;color:#555">' + (practiceOn() ? 'Practice mode is on, so nothing will be saved.' : 'Nothing is saved until you click <b>Add emergency contact</b>.') + '</div>' +

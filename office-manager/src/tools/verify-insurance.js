@@ -93,7 +93,7 @@ var VER = (function () {
       if (v.verified && isoDate(v.verified)) $id('chot-ver-date').value = isoDate(v.verified);
       if (v.rep) $id('chot-ver-rep').value = v.rep;
       if (v.callRef) $id('chot-ver-ref').value = v.callRef;
-      if (!$id('chot-ver-res').value.trim()) $id('chot-ver-res').value = 'Verified in the Teams VOB' + (v.authReq ? '. Auth required: ' + v.authReq : '') + '.';
+      if (!$id('chot-ver-res').value.trim()) $id('chot-ver-res').value = 'Verified in the Teams VOB' + (v.authReq ? '. Auth required: ' + v.authReq : '') + '. ';
       m.innerHTML = (P.name ? '' : '<div style="' + AMBER + '">This patient is not on today\'s census, so the VOB name could not be checked. Check it yourself: the VOB is for ' + esc(v.name) + '.</div>') +
         (v.verified ? 'Filled in from the VOB. Check the boxes.' : '<span style="color:#b91c1c">The VOB has no DATE VERIFIED line with a date. Type the date yourself, or wait for the VOB to be done.</span>');
     };

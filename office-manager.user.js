@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         CrossHope Office Tools
 // @namespace    https://crosshopetreatment.com/office-tools
-// @version      0.3.2
+// @version      0.3.3
 // @description  CrossHope office helpers for LightningStep: New patient (PHP, IOP or Outpatient, from the Teams VOB), Chart check, Insurance (a changed insurance), Verify insurance, Emergency contact, Today's list, Discharge, ROI, New letter (CrossHope letterhead in Word) and Help.
 // @author       CrossHope
 // @match        https://chtc.lightningstep.com/*
@@ -28,7 +28,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.3.2';
+  var VERSION = '0.3.3';
   // Written into LightningStep notes so the record shows which tool made the entry.
   var TOOL = 'Office Tools';
 
@@ -1036,7 +1036,7 @@ async function pdfText(bytes, inflate) {
       ['Emergency contact', 'contact', 'Adds an emergency contact to the chart: the name, the relationship and the phone. Open the chart first.'],
       ['Discharge', 'discharge', 'Discharges a patient who has left. You pick why and when.'],
       ['ROI', 'roi', 'Starts a Release of Information for a patient. You fill in who it goes to and get it signed.'],
-      ['New letter', 'newLetter', 'Opens a new letter on CrossHope letterhead in Word.'],
+      ['New letter', 'newLetter', 'Opens a new letter on CrossHope letterhead in Word. If SharePoint shows "Something went wrong" the first time, close that tab and click New letter again.'],
       ['Practice mode', 'practice', 'Lets you try the buttons. They save nothing while it is on.']
     ];
     var head = document.createElement('div');
@@ -2795,7 +2795,7 @@ var VER = (function () {
       if (v.verified && isoDate(v.verified)) $id('chot-ver-date').value = isoDate(v.verified);
       if (v.rep) $id('chot-ver-rep').value = v.rep;
       if (v.callRef) $id('chot-ver-ref').value = v.callRef;
-      if (!$id('chot-ver-res').value.trim()) $id('chot-ver-res').value = 'Verified in the Teams VOB' + (v.authReq ? '. Auth required: ' + v.authReq : '') + '.';
+      if (!$id('chot-ver-res').value.trim()) $id('chot-ver-res').value = 'Verified in the Teams VOB' + (v.authReq ? '. Auth required: ' + v.authReq : '') + '. ';
       m.innerHTML = (P.name ? '' : '<div style="' + AMBER + '">This patient is not on today\'s census, so the VOB name could not be checked. Check it yourself: the VOB is for ' + esc(v.name) + '.</div>') +
         (v.verified ? 'Filled in from the VOB. Check the boxes.' : '<span style="color:#b91c1c">The VOB has no DATE VERIFIED line with a date. Type the date yourself, or wait for the VOB to be done.</span>');
     };
@@ -2957,8 +2957,9 @@ var ECN = (function () {
       '<table style="width:100%;border-collapse:collapse;font-size:14px;margin-top:6px">' +
       '<tr><td style="padding:4px 8px 4px 0;color:#555;white-space:nowrap">First name</td><td>' + inp('chot-ecn-first', '', '70%') + '</td></tr>' +
       '<tr><td style="padding:4px 8px 4px 0;color:#555;white-space:nowrap">Last name</td><td>' + inp('chot-ecn-last', '', '70%') + '</td></tr>' +
-      '<tr><td style="padding:4px 8px 4px 0;color:#555;white-space:nowrap">Relationship</td><td>' + inp('chot-ecn-rel', 'Pick or type: Mother, Friend...', '70%', ' list="chot-ecn-rels"') + '<datalist id="chot-ecn-rels">' + RELS.map(function (r) { return '<option value="' + r + '">'; }).join('') + '</datalist></td></tr>' +
+      // 0.3.3: Phone comes before Relationship. On her PC the Relationship suggestion list covered the Phone box.
       '<tr><td style="padding:4px 8px 4px 0;color:#555;white-space:nowrap">Phone</td><td>' + inp('chot-ecn-phone', '10 numbers', '40%', ' inputmode="tel"') + '</td></tr>' +
+      '<tr><td style="padding:4px 8px 4px 0;color:#555;white-space:nowrap">Relationship</td><td>' + inp('chot-ecn-rel', 'Pick or type: Mother, Friend...', '70%', ' list="chot-ecn-rels"') + '<datalist id="chot-ecn-rels">' + RELS.map(function (r) { return '<option value="' + r + '">'; }).join('') + '</datalist></td></tr>' +
       '</table>' +
       '<div style="color:#555;font-size:12px;margin-top:4px">The patient gives you this person. An emergency contact is not a release of information: for that, use the ROI button.</div>' +
       '<div id="chot-ecn-m" style="margin:10px 0;font-size:14px;color:#555">' + (practiceOn() ? 'Practice mode is on, so nothing will be saved.' : 'Nothing is saved until you click <b>Add emergency contact</b>.') + '</div>' +

@@ -1,7 +1,7 @@
   // ---------- LightningStep ----------
   function lightningStep() {
-  // Only on signed-in pages.
-  if (/^\/(login|password|session|logout)/i.test(location.pathname)) return;
+  // Only on signed-in pages. The sign-in page is /auth/login (seen 6 Dec 2026: the bar showed there).
+  if (/^\/(auth\/|login|password|session|logout)/i.test(location.pathname)) return;
   if (!document.querySelector('meta[name="csrf-token"]')) return;
   if (document.getElementById('chot-bar')) return;
 

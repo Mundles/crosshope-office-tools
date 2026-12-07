@@ -3024,9 +3024,11 @@ var ECN = (function () {
 })();
 
 // ---------- Today's list (0.3.0) ----------
-// Read only. Every patient admitted at CrossHope (location 21) on today's census, and what each one still needs:
+// Read only. The patients admitted at CrossHope (location 21) on today's census, and what each one still needs:
 // the Primary insurance verified, an emergency contact, and the Release of Information, financial agreement and
-// Telehealth consents signed. Per patient it reads the chart page (insurance table and emergency box), the admissions
+// Telehealth consents signed. Seen 6 Dec 2026: location 21's census holds about 560 people, 435 of them in
+// "OBOT/OP - Gaba/Springs" (the nursing-home patients, not the front office's work). So the list covers PHP and IOP and
+// Outpatient (OP) by default, OBOT only when she ticks it, and never the Gaba/Springs program. Per patient it reads the chart page (insurance table and emergency box), the admissions
 // list (for the open episode) and the consent list, three reads, a few patients at a time. The rules are Chart
 // check's own (evaluateChart), so both buttons always agree. Consent titles and contact names are never shown.
 var TODAY = (function () {
@@ -3038,6 +3040,14 @@ var TODAY = (function () {
   var SHORT = { 'emergency-contact': 'No emergency contact', 'consent-roi': 'ROI not signed', 'consent-financial': 'Financial agreement not signed', 'consent-telehealth': 'Telehealth consent not signed' };
   var CHECK = { payer: 'Insurance: check it', 'emergency-contact': 'Emergency contact: check it', 'consent-roi': 'ROI: check it', 'consent-financial': 'Financial agreement: check it', 'consent-telehealth': 'Telehealth consent: check it' };
   var running = false;
+  // [key, label, program name test, on at first]. Gaba, Springs and Nightingale programs are never in the list.
+  var GROUPS = [['php', 'PHP and IOP', /^(PHP|IOP)\b/i, true], ['op', 'Outpatient (OP)', /^(OP|outpatient)(?![A-Za-z0-9])/i, true], ['obot', 'OBOT', /^OBOT/i, false]];
+  var NEVER = /gaba|springs|nightingale/i;
+  var GKEY = 'chot-today-groups';
+  function groupsOn() {
+    var saved = null; try { saved = JSON.parse(localStorage.getItem(GKEY) || 'null'); } catch (e) {}
+    var on = {}; GROUPS.forEach(function (g) { on[g[0]] = saved && typeof saved[g[0]] === 'boolean' ? saved[g[0]] : g[3]; }); return on;
+  }
 
   // One short tag for one Chart check row that is not done.
   function tag(it) {
@@ -3079,11 +3089,17 @@ var TODAY = (function () {
     var b = document.createElement('div'); b.id = 'chot-today';
     b.style.cssText = 'position:fixed;top:40px;left:50%;transform:translateX(-50%);z-index:2147483647;background:#fff;border:3px solid ' + COLOR + ';border-radius:12px;padding:16px;width:min(860px,96vw);max-height:88vh;overflow:auto;font:15px system-ui,"Segoe UI",sans-serif;color:#111;box-shadow:0 8px 30px rgba(0,0,0,.3)';
     b.innerHTML = '<div style="display:flex;justify-content:space-between;align-items:center"><b style="font-size:18px">Today\'s list</b><span><button type="button" id="chot-today-again" style="border:1px solid #ccc;background:#fff;border-radius:6px;padding:4px 10px;cursor:pointer;margin-right:6px">Check again</button><button type="button" id="chot-today-x" style="font-size:22px;border:0;background:none;cursor:pointer" title="Close">&times;</button></span></div>' +
+      '<div id="chot-today-groups" style="margin-top:6px;font-size:14px">Show: ' + GROUPS.map(function (g) { return '<label style="margin-right:12px;white-space:nowrap"><input type="checkbox" data-g="' + g[0] + '"' + (groupsOn()[g[0]] ? ' checked' : '') + '> ' + g[1] + '</label>'; }).join('') + '</div>' +
       '<div id="chot-today-body" style="margin-top:8px"></div>' +
       '<div style="margin-top:10px;color:#555;font-size:13px">This only reads. It changes nothing. Open a chart, then use Verify insurance, Emergency contact or ROI to fix it. Consents are signed on the chart.</div>';
     document.body.appendChild(b);
     $id('chot-today-x').onclick = function () { if (running) return; b.remove(); };
     $id('chot-today-again').onclick = function () { if (!running) go(); };
+    [].forEach.call(b.querySelectorAll('#chot-today-groups input'), function (cb) { cb.onchange = function () {
+      var on = groupsOn(); on[cb.getAttribute('data-g')] = cb.checked;
+      try { localStorage.setItem(GKEY, JSON.stringify(on)); } catch (e) {}
+      if (!running) go();
+    }; });
     go();
   }
 
@@ -3094,12 +3110,14 @@ var TODAY = (function () {
     try {
       var cen = await DCH.post('/home/census', { draw: 1, start: 0, length: 2000, 'programfilter[]': 0 });
       if (!cen || !Array.isArray(cen.data)) throw new Error('census');
+      var on = groupsOn();
+      var inGroup = function (pg) { if (NEVER.test(pg)) return false; return GROUPS.some(function (g) { return on[g[0]] && g[2].test(pg); }); };
       var seen = {}, rows = cen.data.filter(function (r) {
         var k = String(r.client_id || '');
-        if (!k || seen[k] || String(r.isdc) === '1' || !/Cross Hope/i.test(strip(r.location))) return false;
+        if (!k || seen[k] || String(r.isdc) === '1' || !/Cross Hope/i.test(strip(r.location)) || !inGroup(strip(r.pgmname))) return false;
         seen[k] = 1; return true;
       });
-      if (!rows.length) { body.textContent = 'No one is admitted at CrossHope on today\'s census.'; running = false; return; }
+      if (!rows.length) { body.textContent = 'No one in the programs you ticked is admitted at CrossHope on today\'s census.'; running = false; return; }
       var out = new Array(rows.length), next = 0, doneN = 0;
       var worker = async function () {
         while (next < rows.length) {
@@ -3108,7 +3126,7 @@ var TODAY = (function () {
           doneN++; if ($id('chot-today-body')) body.textContent = 'Checking ' + rows.length + ' patients: ' + doneN + ' done...';
         }
       };
-      await Promise.all([worker(), worker(), worker(), worker()]);
+      await Promise.all([worker(), worker(), worker(), worker(), worker()]);
       if (!$id('chot-today-body')) { running = false; return; }
       render(body, out);
     } catch (e) {
@@ -3122,7 +3140,7 @@ var TODAY = (function () {
     need.sort(function (a, b) { var ma = a.need.filter(function (x) { return x.status === 'missing'; }).length, mb = b.need.filter(function (x) { return x.status === 'missing'; }).length; return mb - ma || a.name.localeCompare(b.name); });
     var good = list.length - need.length;
     var chip = function (it) { var red = it.status === 'missing'; return '<span style="display:inline-block;margin:2px 4px 2px 0;padding:2px 8px;border-radius:10px;font-size:13px;font-weight:600;background:' + (red ? '#fef2f2' : '#fffbeb') + ';color:' + (red ? '#b91c1c' : '#b45309') + ';border:1px solid ' + (red ? '#fca5a5' : '#fcd34d') + '">' + esc(tag(it)) + '</span>'; };
-    body.innerHTML = '<div style="font-weight:600;margin:4px 0 10px">' + list.length + ' patients admitted at CrossHope. ' + (need.length ? need.length + ' need something' : 'Nothing to fix') + ', ' + good + ' have everything on this list.</div>' +
+    body.innerHTML = '<div style="font-weight:600;margin:4px 0 10px">' + list.length + ' patients admitted in the programs you ticked. ' + (need.length ? need.length + ' need something' : 'Nothing to fix') + ', ' + good + ' have everything on this list.</div>' +
       (need.length ? '<table style="width:100%;border-collapse:collapse;font-size:14px"><tr>' + ['Patient', 'Program', 'What is missing'].map(function (h) { return '<th style="text-align:left;padding:4px 10px 4px 0;color:#555;font-weight:600">' + h + '</th>'; }).join('') + '</tr>' +
         need.map(function (p) { return '<tr><td style="padding:6px 10px 6px 0;border-top:1px solid #e5e7eb;white-space:nowrap"><a href="/client/index/' + esc(p.cid) + '" style="color:' + COLOR + ';font-weight:600">' + esc(p.name) + '</a></td><td style="padding:6px 10px 6px 0;border-top:1px solid #e5e7eb">' + esc(p.program) + '</td><td style="padding:6px 0;border-top:1px solid #e5e7eb">' + p.need.map(chip).join('') + '</td></tr>'; }).join('') + '</table>' : '') +
       '<div style="margin-top:8px;color:#555;font-size:13px">Red: missing. Amber: the tool could not tell, so open the chart and look.</div>';

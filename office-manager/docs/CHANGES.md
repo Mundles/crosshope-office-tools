@@ -1,5 +1,9 @@
 # Office Tools: changes
 
+## 0.3.1 (6 Dec 2026, late evening)
+
+- Help points to the new training clip 21 ("The Office Tools buttons", folder 6) for Today's list, Verify insurance, Emergency contact, New letter and practice mode. No other change.
+
 ## 0.3.0 (6 Dec 2026, night before the office manager's first day)
 
 New buttons

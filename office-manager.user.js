@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         CrossHope Office Tools
 // @namespace    https://crosshopetreatment.com/office-tools
-// @version      0.3.0
+// @version      0.3.1
 // @description  CrossHope office helpers for LightningStep: New patient (PHP, IOP or Outpatient, from the Teams VOB), Chart check, Insurance (a changed insurance), Verify insurance, Emergency contact, Today's list, Discharge, ROI, New letter (CrossHope letterhead in Word) and Help.
 // @author       CrossHope
 // @match        https://chtc.lightningstep.com/*
@@ -28,7 +28,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.3.0';
+  var VERSION = '0.3.1';
   // Written into LightningStep notes so the record shows which tool made the entry.
   var TOOL = 'Office Tools';
 
@@ -50,11 +50,11 @@
     insurance: '4 - Special cases: Clip 14',
     discharge: '3 - Changes and discharge: Clip 11',
     roi: '2 - New patients: Clip 07',
-    newLetter: '6 - Office Tools buttons: the buttons guide (PDF)',
-    practice: '6 - Office Tools buttons: the buttons guide (PDF)',
-    today: '6 - Office Tools buttons: the buttons guide (PDF)',
-    verify: '6 - Office Tools buttons: the buttons guide (PDF)',
-    contact: '3 - Changes and discharge: Clip 10, and the buttons guide in folder 6'
+    newLetter: '6 - Office Tools buttons: Clip 21 and the buttons guide (PDF)',
+    practice: '6 - Office Tools buttons: Clip 21 and the buttons guide (PDF)',
+    today: '6 - Office Tools buttons: Clip 21',
+    verify: '6 - Office Tools buttons: Clip 21',
+    contact: '6 - Office Tools buttons: Clip 21'
   };
 
   // ---------- Practice mode ----------

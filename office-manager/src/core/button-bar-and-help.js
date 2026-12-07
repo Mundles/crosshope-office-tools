@@ -7,7 +7,7 @@
 
   // Never print the buttons or the boxes.
   var st = document.createElement('style');
-  st.textContent = '@media print{#chot-bar,#chot-np,#chot-dc,#chot-roi,#chot-check,#chot-ins,#chot-ver,#chot-ecn,#chot-today,#chot-help,#chot-practice-banner{display:none!important}}';
+  st.textContent = '@media print{#chot-bar,#chot-np,#chot-dc,#chot-roi,#chot-check,#chot-ins,#chot-ver,#chot-ecn,#chot-today,#chot-att,#chot-help,#chot-practice-banner{display:none!important}}';
   document.head.appendChild(st);
 
   // The button bar sits at the bottom LEFT (LS Forms uses the bottom right).
@@ -40,6 +40,7 @@
   bar.appendChild(tog);
   bar.appendChild(mk('chot-np-btn', 'New patient', '#0f766e', function () { NP.openWizard(); }));
   bar.appendChild(mk('chot-today-btn', 'Today\'s list', '#9333ea', function () { TODAY.open(); }));
+  bar.appendChild(mk('chot-att-btn', 'Attendance', '#15803d', function () { ATT.open(); }));
   if (/\/(client\/index|inquiry\/show)\/\d+/.test(location.pathname)) {
     bar.appendChild(mk('chot-check-btn', 'Chart check', '#7c3aed', function () { CK.open(); }));
     bar.appendChild(mk('chot-ins-btn', 'Insurance', '#0e7490', function () { INS.open(); }));
@@ -69,6 +70,7 @@
     var items = [
       ['New patient', 'newPatient', 'Pick PHP or IOP, or Outpatient. Paste the newest VOB message from the VOB chat in Teams. For PHP or IOP, drop the prescreen PDF too. Outpatient has no prescreen. Check one screen, then save. It makes the inquiry, the insurance, the admission and the allergies, and gives you a message to paste in the VOB chat.'],
       ['Chart check', 'chartCheck', 'Shows what a chart still needs. It only reads the chart. It changes nothing.'],
+      ['Attendance', 'attendance', 'Check in a PHP or IOP patient who came today: click Check in next to their name. It marks the day attended in LightningStep and puts them on the group list for Connie. Undo takes a check-in back until the day is billed or Connie marks them Present in group. Connie marks the group and writes the note.'],
       ['Today\'s list', 'today', 'Shows the admitted patients that still need something: an insurance that is not verified, no emergency contact, or a consent that is not signed. It only reads. It changes nothing.'],
       ['Insurance', 'insurance', 'For a patient whose insurance changed. Open the chart, click Insurance and paste the newest VOB message. It adds the new insurance as Primary, ends the old one or keeps it as secondary, and gives you a message to paste in the VOB chat.'],
       ['Verify insurance', 'verify', 'When the VOB is done, marks an insurance Verified with the date, the rep and the call reference. Open the chart first.'],
@@ -101,7 +103,7 @@
     pb.textContent = on ? 'Turn practice mode off' : 'Turn practice mode on';
     pb.style.cssText = 'margin-top:6px;padding:7px 12px;border-radius:8px;border:0;background:#475569;color:#fff;font-weight:600;cursor:pointer';
     pb.onclick = function () {
-      if (NP.busy() || DCH.busy() || INS.busy() || VER.busy() || ECN.busy()) { alert('Still working. Please wait until it finishes.'); return; }
+      if (NP.busy() || DCH.busy() || INS.busy() || VER.busy() || ECN.busy() || ATT.busy()) { alert('Still working. Please wait until it finishes.'); return; }
       if (!confirm(on ? 'Turn practice mode OFF? After this the buttons save to LightningStep for real.' : 'Turn practice mode ON? The Office Tools buttons will save nothing until you turn it off.')) return;
       try { if (on) localStorage.removeItem(PRACTICE_KEY); else localStorage.setItem(PRACTICE_KEY, '1'); } catch (e) { alert('Practice mode could not be changed on this computer. Tell Mendy.'); return; }
       location.reload();

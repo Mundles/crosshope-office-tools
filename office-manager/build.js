@@ -25,6 +25,7 @@ const PARTS = [
   'shared/insurance-and-program-rules.js',
   'shared/chart-readers.js',
   'shared/chart-rules.js',
+  'shared/attendance-rules.js',
   'shared/pdf-reader.js',
   // the New letter button's SharePoint side (runs on restaurabh.sharepoint.com)
   'tools/new-letter.js',
@@ -39,6 +40,7 @@ const PARTS = [
   'tools/verify-insurance.js',
   'tools/emergency-contact.js',
   'tools/todays-list.js',
+  'tools/attendance.js',
   'core/start.js'
 ];
 

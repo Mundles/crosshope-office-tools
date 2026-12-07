@@ -1,0 +1,173 @@
+// ---------- Attendance (0.4.0): front-desk check-in ----------
+// For the office manager. Marks a PHP or IOP patient's day attended, the way LightningStep's Attendance page does
+// (Attendance menu > date > "+" on Enrolled Clients). What that does, verified on 7 Dec 2026 (Playwright, Demo patient):
+//   - the census day is marked attended, and one attendance row is made under the name of whoever checked them in;
+//     that row is what the biller sees in the Charges Queue;
+//   - no clinical note. When Connie later marks the person Present in her group, LightningStep reuses this same row
+//     (no second charge). If Connie marks them Absent, LightningStep takes the row and the census mark away.
+// Check in also puts the person on that day's group list (enrollment) when they're missing from it, so Connie sees
+// them in her session. It never marks Present in the group and never writes a note: those are Connie's.
+// Undo takes the census mark and the attendance row away (DELETE /attendance/unmarkattended/<census id>, the route the
+// Attendance page's hidden "-" button uses). Undo is refused once the day is billed ("Charged") or once Connie has
+// marked the person Present in group.
+var ATT = (function () {
+  var $id = function (id) { return document.getElementById(id); };
+  var esc = function (s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); };
+  var tok = function () { return document.querySelector('meta[name="csrf-token"]').content; };
+  var COLOR = '#15803d';
+  var LOC = 21;
+  var state = { running: false, date: '', rows: { PHP: [], IOP: [] }, sessions: { PHP: [], IOP: [] }, censusToday: null, msg: '' };
+
+  // Today's date in Pine Bluff (Central time), "YYYY-MM-DD".
+  function todayCT() {
+    var p = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Chicago', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date());
+    var g = function (t) { return (p.find(function (x) { return x.type === t; }) || {}).value; };
+    return g('year') + '-' + g('month') + '-' + g('day');
+  }
+  // A POST through practice mode. LightningStep answers JSON or a page; both are fine.
+  async function send(method, url, body, step) {
+    var t = tok();
+    var r = await chotFetch(url, { method: method, credentials: 'same-origin', headers: { 'X-CSRF-TOKEN': t, 'X-Requested-With': 'XMLHttpRequest', 'Accept': 'application/json' }, body: body ? new URLSearchParams(Object.assign({ _token: t }, body)) : undefined }, step);
+    if (r && r.practice) return { practice: true };
+    var txt = ''; try { txt = await r.text(); } catch (e) {}
+    var j = null; try { j = JSON.parse(txt); } catch (e) {}
+    return { ok: r.ok, status: r.status, json: j };
+  }
+  async function readJson(url, body) {
+    var r = await send('POST', url, body, 'read');
+    if (!r.ok || !r.json) throw new Error('LightningStep didn\'t answer ' + url + ' (' + (r.status || 'no answer') + ').');
+    return r.json;
+  }
+
+  async function load(date) {
+    var body = { location_id: LOC, datechosen: date, service_id: 0, draw: 1, start: 0, length: 2000 };
+    var res = await Promise.all([
+      readJson('/attendance/enrolleddatatable', body),
+      readJson('/attendance/attendeddatatable', body),
+      readJson('/groupsession/listsupervisor', { datestart: date, dateend: date, provider_id: 0, location_id: LOC, subprogram_id: 0 })
+    ]);
+    var enrolled = parseEnrolledRows(res[0].data), attended = parseAttendedRows(res[1].data);
+    var sessions = pickSessions(res[2], LOC);
+    var rosters = {};
+    for (var p in sessions) {
+      if (!sessions[p].length) { rosters[p] = []; continue; }
+      var h = await (await chotFetch('/groupsession/' + sessions[p][0].id + '/edit', { credentials: 'same-origin', headers: { 'X-Requested-With': 'XMLHttpRequest' } })).text();
+      rosters[p] = parseSessionRoster(h);
+    }
+    // Today only: client ids for people not on the group list yet, so Check in can add them to it.
+    var censusIds = {};
+    if (date === todayCT()) {
+      try {
+        var c = await readJson('/home/census', { draw: 1, start: 0, length: 2000, 'programfilter[]': 0 });
+        (c.data || []).forEach(function (r) { if (/cross\s*hope/i.test(String(r.location || ''))) censusIds[attNameKey(r.lnamefname)] = { clientId: Number(r.client_id), inquiryId: Number(r.inquiry_id) }; });
+      } catch (e) {}
+    }
+    var out = { PHP: joinAttendance(enrolled, attended, rosters.PHP, 'PHP'), IOP: joinAttendance(enrolled, attended, rosters.IOP, 'IOP') };
+    ['PHP', 'IOP'].forEach(function (p) { out[p].forEach(function (r) { if (!r.clientId && censusIds[r.key]) { r.clientId = censusIds[r.key].clientId; r.inquiryId = censusIds[r.key].inquiryId; } }); });
+    state.rows = out; state.sessions = sessions;
+  }
+
+  function sessionLine(p) {
+    var s = state.sessions[p] || [];
+    if (!s.length) return '<div style="color:#b45309;font-size:14px">No ' + p + ' group is set up for this day yet. Connie makes it (Clinical &gt; Group Notes &gt; ' + p + '). Check in still works.</div>';
+    var x = s[0];
+    return '<div style="color:#444;font-size:14px">' + p + ' group ' + esc(t12(x.start)) + ' to ' + esc(t12(x.stop)) + ', ' + esc(x.provider || 'no provider') + (s.length > 1 ? ' <b style="color:#b91c1c">(' + s.length + ' groups that day: tell Mendy)</b>' : '') + '</div>';
+  }
+  function rowHtml(r, p) {
+    var group = r.mark ? '<span style="color:' + (r.mark === 1 ? '#15803d' : '#b45309') + '">' + esc(ATT_MARK[r.mark]) + '</span>' : '<span style="color:#777">not yet</span>';
+    var status, action = '';
+    if (r.notOnCensus) { status = '<span style="color:#b91c1c">Not on the census that day</span>'; }
+    else if (r.attended) {
+      status = '<b style="color:#15803d">Checked in</b>' + (r.charged ? ' <span style="background:#fee2e2;color:#991b1b;border-radius:4px;padding:1px 6px;font-size:12px">Billed</span>' : '');
+      if (!r.charged && r.mark !== 1) action = '<button type="button" data-undo="' + r.censusId + '" data-p="' + p + '" style="padding:5px 12px;border-radius:6px;border:1px solid #b91c1c;background:#fff;color:#b91c1c;cursor:pointer">Undo</button>';
+    } else {
+      status = '<span style="color:#555">Not checked in</span>';
+      action = '<button type="button" data-in="' + r.censusId + '" data-p="' + p + '" style="padding:6px 14px;border-radius:6px;border:0;background:' + COLOR + ';color:#fff;font-weight:600;cursor:pointer">Check in</button>';
+    }
+    return '<tr style="border-top:1px solid #e5e7eb"><td style="padding:6px 4px">' + esc(r.short) + '</td><td style="padding:6px 4px">' + status + '</td><td style="padding:6px 4px">' + group + '</td><td style="padding:6px 4px;text-align:right">' + action + '</td></tr>';
+  }
+  function draw() {
+    var b = $id('chot-att'); if (!b) return;
+    var body = $id('chot-att-body');
+    var html = state.msg ? '<div id="chot-att-msg" style="margin:6px 0;padding:8px 10px;border-radius:8px;background:#f1f5f9">' + state.msg + '</div>' : '';
+    ['PHP', 'IOP'].forEach(function (p) {
+      var rows = state.rows[p] || [];
+      var done = rows.filter(function (r) { return r.attended; }).length, all = rows.filter(function (r) { return !r.notOnCensus; }).length;
+      html += '<div style="margin-top:12px"><b style="font-size:16px">' + p + '</b> <span style="color:#555">' + done + ' of ' + all + ' checked in</span>' + sessionLine(p) +
+        (rows.length ? '<table style="width:100%;border-collapse:collapse;margin-top:4px;font-size:15px"><tr style="color:#555;font-size:13px;text-align:left"><th style="padding:4px">Patient</th><th style="padding:4px">Today</th><th style="padding:4px">Group (Connie)</th><th></th></tr>' + rows.map(function (r) { return rowHtml(r, p); }).join('') + '</table>' : '<div style="color:#777">Nobody on the ' + p + ' census that day.</div>') + '</div>';
+    });
+    body.innerHTML = html;
+    [].forEach.call(body.querySelectorAll('button[data-in]'), function (x) { x.onclick = function () { act('in', x.getAttribute('data-p'), Number(x.getAttribute('data-in'))); }; });
+    [].forEach.call(body.querySelectorAll('button[data-undo]'), function (x) { x.onclick = function () { act('undo', x.getAttribute('data-p'), Number(x.getAttribute('data-undo'))); }; });
+  }
+  async function refresh(msg) {
+    var body = $id('chot-att-body'); if (!body) return;
+    if (msg !== undefined) state.msg = msg;
+    body.innerHTML = '<div style="color:#555;margin-top:10px">Reading LightningStep...</div>';
+    try { await load(state.date); draw(); }
+    catch (e) { body.innerHTML = '<div style="color:#b91c1c;margin-top:10px">' + esc(e.message) + ' Make sure you are signed in, then click Check again.</div>'; }
+  }
+  function find(p, censusId) { return (state.rows[p] || []).filter(function (r) { return r.censusId === censusId; })[0]; }
+
+  async function act(kind, p, censusId) {
+    if (state.running) return;
+    var r = find(p, censusId); if (!r) return;
+    state.running = true;
+    try {
+      if (kind === 'in') {
+        var a = await send('POST', '/attendance/markattended', { census_id: r.censusId, service_id: r.serviceId || ATT_PROGRAMS[p].service }, 'Check in ' + p);
+        if (a.practice) { await refresh('Practice mode: ' + esc(r.short) + ' was not checked in.'); return; }
+        if (!a.ok) { await refresh('<span style="color:#b91c1c">LightningStep didn\'t take the check-in for ' + esc(r.short) + ' (' + a.status + '). Nothing else was changed.</span>'); return; }
+        var extra = '';
+        var s = (state.sessions[p] || [])[0];
+        if (s && !r.enrolled) {
+          if (r.clientId) {
+            var e = await send('POST', '/groupsession/enrollclient', { groupsession_id: s.id, client_id: r.clientId, groupdef_id: ATT_PROGRAMS[p].groupdef, groupname: s.groupName }, 'Add to the ' + p + ' group list');
+            extra = e.ok ? ' Added to the ' + p + ' group list for Connie.' : ' <span style="color:#b45309">Couldn\'t add them to the ' + p + ' group list (' + e.status + '). Tell Connie.</span>';
+          } else extra = ' <span style="color:#b45309">They\'re not on the ' + p + ' group list for that day. Tell Connie.</span>';
+        }
+        await load(state.date);
+        var now = find(p, censusId);
+        state.msg = now && now.attended ? '<b style="color:#15803d">' + esc(r.short) + ' is checked in.</b>' + extra : '<span style="color:#b91c1c">' + esc(r.short) + ' doesn\'t show as checked in yet. Click Check again in a moment, then tell Mendy if it still doesn\'t.</span>';
+        draw();
+      } else {
+        if (r.charged) { state.msg = esc(r.short) + '\'s day is already billed. Tell Malky and Mendy instead of undoing it.'; draw(); return; }
+        if (r.mark === 1) { state.msg = 'Connie marked ' + esc(r.short) + ' Present in group. Ask Connie: she changes it in her group.'; draw(); return; }
+        if (!confirm('Undo the check-in for ' + r.short + ' on ' + usDate(state.date) + '? The day comes off the census.')) return;
+        var u = await send('DELETE', '/attendance/unmarkattended/' + r.censusId, null, 'Undo check-in');
+        if (u.practice) { await refresh('Practice mode: the check-in was not undone.'); return; }
+        await load(state.date);
+        var after = find(p, censusId);
+        state.msg = after && !after.attended ? 'The check-in for ' + esc(r.short) + ' was undone.' : '<span style="color:#b91c1c">The check-in for ' + esc(r.short) + ' still shows. Tell Mendy.</span>';
+        draw();
+      }
+    } catch (e) {
+      if (e && e.practice) state.msg = 'Practice mode: nothing was saved.';
+      else state.msg = '<span style="color:#b91c1c">' + esc(e.message || e) + '</span>';
+      draw();
+    } finally { state.running = false; }
+  }
+
+  function open() {
+    var old = $id('chot-att');
+    if (old) { if (!state.running) old.remove(); return; }
+    state.date = todayCT(); state.msg = '';
+    var b = document.createElement('div'); b.id = 'chot-att';
+    b.style.cssText = 'position:fixed;top:40px;left:50%;transform:translateX(-50%);z-index:2147483647;background:#fff;border:3px solid ' + COLOR + ';border-radius:12px;padding:16px;width:min(760px,96vw);max-height:88vh;overflow:auto;font:15px system-ui,"Segoe UI",sans-serif;color:#111;box-shadow:0 8px 30px rgba(0,0,0,.3)';
+    b.innerHTML = '<div style="display:flex;justify-content:space-between;align-items:center"><b style="font-size:18px">Attendance (check in)</b><span><button type="button" id="chot-att-again" style="border:1px solid #ccc;background:#fff;border-radius:6px;padding:4px 10px;cursor:pointer;margin-right:6px">Check again</button><button type="button" id="chot-att-x" style="font-size:22px;border:0;background:none;cursor:pointer" title="Close">&times;</button></span></div>' +
+      '<div style="margin-top:6px">Day: <input type="date" id="chot-att-date" max="' + state.date + '" value="' + state.date + '" style="font-size:15px;padding:3px 6px"></div>' +
+      '<div id="chot-att-body"></div>' +
+      '<div style="margin-top:12px;color:#555;font-size:13px">Check in marks the patient\'s PHP or IOP day attended in LightningStep (the census and the attendance the biller sees) and puts them on the group list if they\'re missing. It doesn\'t mark the group or write a note: Connie marks Present in her group and writes the note.</div>';
+    document.body.appendChild(b);
+    $id('chot-att-x').onclick = function () { if (state.running) { alert('Still working. Please wait until it finishes.'); return; } b.remove(); };
+    $id('chot-att-again').onclick = function () { if (!state.running) refresh(''); };
+    $id('chot-att-date').onchange = function () {
+      var v = this.value;
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(v) || v > todayCT()) { this.value = state.date; return; }
+      state.date = v; refresh('');
+    };
+    refresh('');
+  }
+
+  return { open: open, busy: function () { return !!state.running; } };
+})();

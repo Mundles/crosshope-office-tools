@@ -81,3 +81,63 @@ test('the @version line and VERSION agree', () => {
   const src = fs.readFileSync(require.resolve('../../office-manager.user.js'), 'utf8');
   assert.strictEqual((src.match(/@version\s+(\S+)/) || [])[1], T.VERSION);
 });
+
+// ---------- 0.4.0 Attendance (made-up people; shapes as LightningStep answered on 7 Dec 2026) ----------
+const ENROLLED = [
+  { enrollbutton: "<button type='button' class='btn btn-raised btn-primary btn-sm markattended' value='500001'><i class='fa fa-plus'> </i></button>", program: "<select name='service_id' id='service_id500001' class='form-control service_id'><option value='20' selected >IOP</option></select>", name: 'Testperson, Demo', census_id: 500001, programname: 'IOP', totalhours: '0.00' },
+  { enrollbutton: "<button value='500002'></button>", program: "<select><option value='219' selected >PHP</option></select>", name: 'Sample, Alex', census_id: 500002, programname: 'PHP' },
+  { enrollbutton: "<button value='500003'></button>", program: "<select><option value='83' selected >OBOT/OP - Gaba/Springs</option></select>", name: 'Nursing, Home', census_id: 500003, programname: 'OBOT/OP - Gaba/Springs' }
+];
+const ATTENDED = [
+  { unenrollbutton: "<button disabled type='button' class='btn btn-raised btn-primary btn-sm unmarkattended' value='500004'><i class='fa fa-minus'> </i></button><label class='label label-danger'>Charged</label>", name: 'Billed, Bea', totalhours: '6.00', programname: 'PHP' },
+  { unenrollbutton: "<button  type='button' class='btn btn-raised btn-primary btn-sm unmarkattended' value='500005'><i class='fa fa-minus'> </i></button>", name: 'Checked, Carl', totalhours: '0.00', programname: 'IOP' }
+];
+const SESSION_HTML = '<tr id="mainrow901"><td><input type="radio" name="attendancetype901" data-client_id="901" data-inquiry_id="1901" value="1"></td><script> var at = "1"; var cid = "901"; </script><td><a href="/client/index/901?section=notes"> </a></td><td><a href="/client/index/901?section=notes"> Checked, Carl </a></td><td><button type="button" disabled="disabled" id="btnpart901" data-note_id="7001" class="btn">P</button></td></tr>' +
+  '<tr id="mainrow902"><td><input type="radio" name="attendancetype902" data-client_id="902" data-inquiry_id="1902" value="1"></td><script> var at = "0"; var cid = "902"; </script><td><a href="/client/index/902?section=notes"> Testperson, Demo </a></td><td><button type="button" id="btnpart902" data-note_id="0">P</button></td></tr>' +
+  '<tr id="mainrow903"><script> var at = "2"; var cid = "903"; </script><td><a href="/client/index/903?section=notes"> Gone, Gary </a></td><td><button id="btnpart903" data-note_id="7003">P</button></td></tr>';
+
+test('attNameKey matches the same person in every LightningStep name format', () => {
+  assert.strictEqual(T.attNameKey('Testperson, Demo'), 'demo|testperson');
+  assert.strictEqual(T.attNameKey('testperson|demo'), 'demo|testperson');
+  assert.strictEqual(T.attNameKey('Demo Testperson'), 'demo|testperson');
+  assert.strictEqual(T.attShort('Testperson, Demo'), 'Demo T.');
+  assert.strictEqual(T.attProgram('IOP (Cross Hope by Restaura)'), 'IOP');
+  assert.strictEqual(T.attProgram('PHP.'), 'PHP');
+  assert.strictEqual(T.attProgram('OBOT/OP'), '');
+});
+
+test('parseEnrolledRows and parseAttendedRows read the census id, service and Charged label', () => {
+  const e = T.parseEnrolledRows(ENROLLED);
+  assert.deepStrictEqual(e.map(x => [x.censusId, x.program, x.serviceId]), [[500001, 'IOP', 20], [500002, 'PHP', 219], [500003, '', 83]]);
+  const a = T.parseAttendedRows(ATTENDED);
+  assert.deepStrictEqual(a.map(x => [x.censusId, x.program, x.charged]), [[500004, 'PHP', true], [500005, 'IOP', false]]);
+});
+
+test('pickSessions keeps the location\'s PHP and IOP sessions', () => {
+  const s = T.pickSessions({ groupsessions: [
+    { id: 1624, location_id: 21, datedoc: '2026-12-01', timestart: '10:30:00', timestop: '13:30:00', groupname: 'IOP (Cross Hope by Restaura)', providername: 'Connie Taute' },
+    { id: 1625, location_id: 21, datedoc: '2026-12-01', timestart: '09:00:00', timestop: '15:00:00', groupname: 'PHP (Cross Hope By Restaura)', providername: 'Connie Taute' },
+    { id: 9999, location_id: 20, groupname: 'IOP (Georgia)' }
+  ] }, 21);
+  assert.deepStrictEqual(s.IOP.map(x => x.id), [1624]);
+  assert.deepStrictEqual(s.PHP.map(x => x.id), [1625]);
+});
+
+test('parseSessionRoster reads each person\'s mark, note and ids', () => {
+  const r = T.parseSessionRoster(SESSION_HTML);
+  assert.deepStrictEqual(r.map(x => [x.clientId, x.inquiryId, x.name, x.mark, x.noteId]), [[901, 1901, 'Checked, Carl', 1, 7001], [902, 1902, 'Testperson, Demo', 0, 0], [903, 0, 'Gone, Gary', 2, 7003]]);
+});
+
+test('joinAttendance joins the census and the group list by name, per program', () => {
+  const rows = T.joinAttendance(T.parseEnrolledRows(ENROLLED), T.parseAttendedRows(ATTENDED), T.parseSessionRoster(SESSION_HTML), 'IOP');
+  const by = Object.fromEntries(rows.map(r => [r.short, r]));
+  assert.strictEqual(by['Demo T.'].attended, false);
+  assert.strictEqual(by['Demo T.'].clientId, 902);
+  assert.strictEqual(by['Demo T.'].serviceId, 20);
+  assert.strictEqual(by['Carl C.'].attended, true);
+  assert.strictEqual(by['Carl C.'].mark, 1);
+  assert.strictEqual(by['Carl C.'].noteId, 7001);
+  assert.strictEqual(by['Gary G.'].notOnCensus, true);
+  assert.ok(!by['Alex S.'], 'PHP people are not in the IOP list');
+  assert.ok(!by['Home N.'], 'Gaba/Springs is never in the list');
+});

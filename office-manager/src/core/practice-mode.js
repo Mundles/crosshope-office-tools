@@ -15,6 +15,9 @@
     /^\/home\/inquirys(?:[?#]|$)/,
     /^\/admission\/getadmissionsdatatable(?:[?#]|$)/,
     /^\/attendance\/attendeddatatable(?:[?#]|$)/,
+    // 0.4.0, Attendance (recorded 7 Dec 2026): the Attendance page's list of people not yet checked in, and the day's group sessions. Both only read.
+    /^\/attendance\/enrolleddatatable(?:[?#]|$)/,
+    /^\/groupsession\/listsupervisor(?:[?#]|$)/,
     /^\/listconsent\/getconsents(?:[?#]|$)/, // Chart check: the list of consents on a chart (seen live 5 Dec 2026)
     // 0.3.0, New patient's referral source (seen on /ice/create 6 Dec 2026): the page's own search of saved referral
     // sources, and the read that fills the referral boxes when one is picked. Both only read.

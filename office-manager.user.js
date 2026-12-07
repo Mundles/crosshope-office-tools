@@ -21,6 +21,9 @@
 // Discharge, ROI and New letter talk to LightningStep exactly as they do there.
 // Every id, storage key and global here starts with "chot-" (or "__chot"), so
 // this script and LS Forms can both be installed in the same browser.
+//
+// THIS FILE IS BUILT. Edit the parts in office-manager/src/ (one part per button), then run
+// "node office-manager/build.js". See office-manager/README.md for the map.
 
 (function () {
   'use strict';
@@ -159,7 +162,7 @@
     (document.body || document.documentElement).appendChild(d);
   }
 
-  // ---------- Parts that need no page (tested with node, see tests/) ----------
+  // ---------- Parts that need no page (tested with node, see office-manager/tests/) ----------
   var tc = function (s) { return String(s || '').toLowerCase().replace(/(^|[\s'-])([a-z])/g, function (a, b, c) { return b + c.toUpperCase(); }); };
   var isoDate = function (s) {
     s = String(s || '').trim();

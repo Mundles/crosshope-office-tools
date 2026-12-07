@@ -1,0 +1,59 @@
+// ==UserScript==
+// @name         CrossHope Office Tools
+// @namespace    https://crosshopetreatment.com/office-tools
+// @version      0.3.0
+// @description  CrossHope office helpers for LightningStep: New patient (PHP, IOP or Outpatient, from the Teams VOB), Chart check, Insurance (a changed insurance), Verify insurance, Emergency contact, Today's list, Discharge, ROI, New letter (CrossHope letterhead in Word) and Help.
+// @author       CrossHope
+// @match        https://chtc.lightningstep.com/*
+// @match        https://restaurabh.sharepoint.com/sites/RestauraBH/*
+// @noframes
+// @grant        none
+// @run-at       document-idle
+// @updateURL    https://raw.githubusercontent.com/Mundles/crosshope-office-tools/main/office-manager.user.js
+// @downloadURL  https://raw.githubusercontent.com/Mundles/crosshope-office-tools/main/office-manager.user.js
+// ==/UserScript==
+
+// CrossHope Office Tools. No patient data is stored in this file or sent anywhere
+// except LightningStep itself. It reads the census and the chart from
+// LightningStep with the user's own sign-in.
+//
+// Built from CrossHope LS Forms 2.3.6 (the clinician's script). New patient,
+// Discharge, ROI and New letter talk to LightningStep exactly as they do there.
+// Every id, storage key and global here starts with "chot-" (or "__chot"), so
+// this script and LS Forms can both be installed in the same browser.
+//
+// THIS FILE IS BUILT. Edit the parts in office-manager/src/ (one part per button), then run
+// "node office-manager/build.js". See office-manager/README.md for the map.
+
+(function () {
+  'use strict';
+
+  var VERSION = '0.3.0';
+  // Written into LightningStep notes so the record shows which tool made the entry.
+  var TOOL = 'Office Tools';
+
+  // Training clips. Paste each clip's link between the quotes when it is ready.
+  const CLIPS = {
+    newPatient: '',
+    chartCheck: '',
+    insurance: '',
+    discharge: '',
+    roi: '',
+    newLetter: '',
+    practice: ''
+  };
+  // 0.2.1: where each button's training is on the office manager's computer (Desktop > LightningStep Training).
+  // Shown in Help when the button has no clip link above. Folder and clip names as copied from OneDrive on 6 Dec 2026.
+  const CLIP_WHERE = {
+    newPatient: '2 - New patients: Clip 06 (PHP or IOP) and Clip 20 (Outpatient)',
+    chartCheck: '2 - New patients: Clip 09',
+    insurance: '4 - Special cases: Clip 14',
+    discharge: '3 - Changes and discharge: Clip 11',
+    roi: '2 - New patients: Clip 07',
+    newLetter: '6 - Office Tools buttons: the buttons guide (PDF)',
+    practice: '6 - Office Tools buttons: the buttons guide (PDF)',
+    today: '6 - Office Tools buttons: the buttons guide (PDF)',
+    verify: '6 - Office Tools buttons: the buttons guide (PDF)',
+    contact: '3 - Changes and discharge: Clip 10, and the buttons guide in folder 6'
+  };
+

@@ -1,0 +1,32 @@
+# Office Tools: changes
+
+## 0.3.0 (6 Dec 2026, night before the office manager's first day)
+
+New buttons
+- **Today's list** (read only, on every page). Admitted patients at CrossHope (location 21) in PHP and IOP and Outpatient, with what each one still needs: insurance (not verified, no Primary), emergency contact, and the ROI, financial agreement and Telehealth consents. OBOT is a tick box, off at first. The Gaba/Springs program (about 435 nursing-home patients) is never in it. Same rules as Chart check. About 40 seconds for 80 patients.
+- **Verify insurance** (on a chart). Marks a Pending insurance Verified: status Verified, the verified box, Status Note "Verified mm/dd/yyyy; see Additional Information", the full line in Additional Information (the earlier note is kept under it), rep and call reference. Can fill in from a pasted VOB, and stops if the VOB is for another person or another insurance. Only the five CrossHope contracts. Reads the insurance page back.
+- **Emergency contact** (on a chart). First and last name, relationship, phone (both phone boxes), "Use as Emergency Contact" ticked. Reads the chart back: a new contact with the box ticked and that first name.
+
+New patient
+- "How they heard about us" (LightningStep's `howhear` list), saved on the inquiry.
+- Referral source: search LightningStep's saved referral sources (people and places) and pick one. The run presses the New Inquiry page's own "use this referral source" button in the hidden frame, so LightningStep fills its own boxes. Stored on the inquiry (`rsperson_id`, `rsorg_id`) and in `referralhx`, which is where the census's referral column comes from. Note: when a referral PERSON is picked, LightningStep itself also adds that person to the chart's contacts (not as an emergency contact).
+
+Fixes
+- Discharge shows the chart's own Primary insurance. The census payer can be a day behind after an insurance change.
+- Chart check reads consents from every episode on the chart (a patient moved from PHP to IOP can have the signed consents on the earlier episode).
+- New patient and Insurance point to the new Verify insurance button when the insurance is saved NOT verified.
+- Help lists the new buttons and where their training is.
+
+Repo
+- The script is now in parts under `office-manager/src/` (core, shared, one part per button), built into the same `office-manager.user.js` at the top of the repo, so the install address does not change. Node tests in `office-manager/tests/`.
+
+Tested live on 6 Dec 2026 under Mendy's login on Demo Tamarathree (inquiry 1336, client 855): New patient (Outpatient, How did you hear, a referral person), admitted on screen, Verify insurance (a wrong-person VOB was refused, then Verified), Emergency contact, practice mode for both new save buttons, Today's list, Discharge.
+
+## 0.2.1 (6 Dec 2026)
+Full VOB line in Additional Information (Status Note holds 50 characters), rep and call reference saved, Tamara (153) in the staff table, Help points to her training folders, Scanned Documents link after an insurance change.
+
+## 0.2.0 (5 to 6 Dec 2026)
+Outpatient in New patient, the Insurance button, the VOB chat message, practice mode, Chart check rules for Outpatient.
+
+## 0.1 (Dec 2026)
+New patient (PHP and IOP from the Teams VOB and the prescreen), Chart check, Discharge, ROI, New letter, Help.

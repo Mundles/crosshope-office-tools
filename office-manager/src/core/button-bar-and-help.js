@@ -1,0 +1,116 @@
+  // ---------- LightningStep ----------
+  function lightningStep() {
+  // Only on signed-in pages.
+  if (/^\/(login|password|session|logout)/i.test(location.pathname)) return;
+  if (!document.querySelector('meta[name="csrf-token"]')) return;
+  if (document.getElementById('chot-bar')) return;
+
+  // Never print the buttons or the boxes.
+  var st = document.createElement('style');
+  st.textContent = '@media print{#chot-bar,#chot-np,#chot-dc,#chot-roi,#chot-check,#chot-ins,#chot-ver,#chot-ecn,#chot-today,#chot-help,#chot-practice-banner{display:none!important}}';
+  document.head.appendChild(st);
+
+  // The button bar sits at the bottom LEFT (LS Forms uses the bottom right).
+  // LightningStep has buttons of its own down there on some pages: HOME and RETURN at the bottom left of the
+  // Staff Profile page, and the calendar drawer's SAVE and SAVE REVISION at the bottom right (seen live
+  // 5 Dec 2026). A fixed bar can cover them, so the bar has a Hide button: it folds the bar down to a slim
+  // arrow tab on the left edge, and the arrow brings the buttons back. The choice is kept for this browser
+  // in localStorage['chot-bar-hidden'].
+  var bar = document.createElement('div');
+  bar.id = 'chot-bar';
+  bar.style.cssText = 'position:fixed;left:18px;bottom:18px;z-index:2147483646;display:flex;flex-wrap:wrap;gap:8px;border-radius:24px;max-width:calc(100vw - 36px)';
+  var mk = function (id, label, color, fn) { var b = document.createElement('button'); b.id = id; b.type = 'button'; b.textContent = label; b.style.cssText = 'background:' + color + ';color:#fff;border:0;border-radius:24px;padding:11px 18px;font:600 15px system-ui,"Segoe UI",sans-serif;cursor:pointer;box-shadow:0 4px 14px rgba(0,0,0,.25)'; b.onclick = fn; return b; };
+  var barHidden = false;
+  try { barHidden = localStorage.getItem('chot-bar-hidden') === '1'; } catch (e) {}
+  var tog = mk('chot-bar-toggle', '', '#64748b', function () {
+    barHidden = !barHidden;
+    try { if (barHidden) localStorage.setItem('chot-bar-hidden', '1'); else localStorage.removeItem('chot-bar-hidden'); } catch (e) {}
+    drawBar();
+  });
+  function drawBar() {
+    [].forEach.call(bar.children, function (b) { if (b !== tog) b.style.display = barHidden ? 'none' : ''; });
+    tog.textContent = barHidden ? '\u203A' : 'Hide';
+    tog.title = barHidden ? 'Show the Office Tools buttons' : 'Hide these buttons when they cover something. A small arrow stays here to bring them back.';
+    tog.setAttribute('aria-label', barHidden ? 'Show the Office Tools buttons' : 'Hide the Office Tools buttons');
+    tog.style.padding = barHidden ? '10px 6px' : '11px 14px';
+    tog.style.borderRadius = barHidden ? '0 10px 10px 0' : '24px';
+    tog.style.opacity = barHidden ? '0.8' : '1';
+    bar.style.left = barHidden ? '0' : '18px';
+  }
+  bar.appendChild(tog);
+  bar.appendChild(mk('chot-np-btn', 'New patient', '#0f766e', function () { NP.openWizard(); }));
+  bar.appendChild(mk('chot-today-btn', 'Today\'s list', '#9333ea', function () { TODAY.open(); }));
+  if (/\/(client\/index|inquiry\/show)\/\d+/.test(location.pathname)) {
+    bar.appendChild(mk('chot-check-btn', 'Chart check', '#7c3aed', function () { CK.open(); }));
+    bar.appendChild(mk('chot-ins-btn', 'Insurance', '#0e7490', function () { INS.open(); }));
+    bar.appendChild(mk('chot-ver-btn', 'Verify insurance', '#0369a1', function () { VER.open(); }));
+    bar.appendChild(mk('chot-ecn-btn', 'Emergency contact', '#c2410c', function () { ECN.open(); }));
+    bar.appendChild(mk('chot-dc-btn', 'Discharge', '#b91c1c', function () { DCH.openDischarge(); }));
+  }
+  bar.appendChild(mk('chot-roi-btn', 'ROI', '#4338ca', function () { openRoi(); }));
+  bar.appendChild(mk('chot-letter-btn', 'New letter', '#1e3a8a', function () {
+    // Opens a fresh copy of the CrossHope letterhead in Word for the web.
+    window.open('https://restaurabh.sharepoint.com/sites/RestauraBH/Shared%20Documents/Forms/AllItems.aspx?chotletter=1' + (practiceOn() ? '&chotpractice=1' : '') + '&id=' + encodeURIComponent('/sites/RestauraBH/Shared Documents/Arkansas Clinic/CrossHope Letters'), '_blank');
+  }));
+  bar.appendChild(mk('chot-help-btn', 'Help', '#475569', function () { openHelp(); }));
+  drawBar();
+  document.body.appendChild(bar);
+
+  practiceBanner();
+  window.addEventListener('storage', function (e) { if (e.key === PRACTICE_KEY) practiceBanner(); });
+
+  // Help: what each button does, with a slot for its training clip.
+  function openHelp() {
+    var old = document.getElementById('chot-help');
+    if (old) { old.remove(); return; }
+    var box = document.createElement('div');
+    box.id = 'chot-help';
+    box.style.cssText = 'position:fixed;left:18px;bottom:74px;z-index:2147483647;background:#fff;border:3px solid #475569;border-radius:12px;padding:16px;width:min(560px,94vw);max-height:78vh;overflow:auto;font:15px system-ui,"Segoe UI",sans-serif;color:#111;box-shadow:0 8px 30px rgba(0,0,0,.3)';
+    var items = [
+      ['New patient', 'newPatient', 'Pick PHP or IOP, or Outpatient. Paste the newest VOB message from the VOB chat in Teams. For PHP or IOP, drop the prescreen PDF too. Outpatient has no prescreen. Check one screen, then save. It makes the inquiry, the insurance, the admission and the allergies, and gives you a message to paste in the VOB chat.'],
+      ['Chart check', 'chartCheck', 'Shows what a chart still needs. It only reads the chart. It changes nothing.'],
+      ['Today\'s list', 'today', 'Shows the admitted patients that still need something: an insurance that is not verified, no emergency contact, or a consent that is not signed. It only reads. It changes nothing.'],
+      ['Insurance', 'insurance', 'For a patient whose insurance changed. Open the chart, click Insurance and paste the newest VOB message. It adds the new insurance as Primary, ends the old one or keeps it as secondary, and gives you a message to paste in the VOB chat.'],
+      ['Verify insurance', 'verify', 'When the VOB is done, marks an insurance Verified with the date, the rep and the call reference. Open the chart first.'],
+      ['Emergency contact', 'contact', 'Adds an emergency contact to the chart: the name, the relationship and the phone. Open the chart first.'],
+      ['Discharge', 'discharge', 'Discharges a patient who has left. You pick why and when.'],
+      ['ROI', 'roi', 'Starts a Release of Information for a patient. You fill in who it goes to and get it signed.'],
+      ['New letter', 'newLetter', 'Opens a new letter on CrossHope letterhead in Word.'],
+      ['Practice mode', 'practice', 'Lets you try the buttons. They save nothing while it is on.']
+    ];
+    var head = document.createElement('div');
+    head.style.cssText = 'display:flex;justify-content:space-between;align-items:center';
+    head.innerHTML = '<b style="font-size:18px">Help</b><button id="chot-help-x" type="button" style="font-size:22px;border:0;background:none;cursor:pointer" title="Close">&times;</button>';
+    box.appendChild(head);
+    items.forEach(function (it) {
+      var row = document.createElement('div');
+      row.style.cssText = 'padding:8px 0;border-top:1px solid #e5e7eb';
+      var b = document.createElement('b'); b.textContent = it[0]; row.appendChild(b);
+      var p = document.createElement('div'); p.style.cssText = 'color:#333;margin:2px 0'; p.textContent = it[2]; row.appendChild(p);
+      var clip = CLIPS[it[1]];
+      if (clip) { var a = document.createElement('a'); a.href = clip; a.target = '_blank'; a.rel = 'noopener'; a.textContent = 'Watch the training clip'; row.appendChild(a); }
+      else if (CLIP_WHERE[it[1]]) { var s = document.createElement('div'); s.style.cssText = 'color:#555;font-size:13px'; s.textContent = 'Training: on your Desktop, open LightningStep Training > ' + CLIP_WHERE[it[1]] + '.'; row.appendChild(s); }
+      else { var s2 = document.createElement('span'); s2.style.cssText = 'color:#777;font-size:13px'; s2.textContent = 'Training clip: coming soon'; row.appendChild(s2); }
+      box.appendChild(row);
+    });
+    var on = practiceOn();
+    var pm = document.createElement('div');
+    pm.style.cssText = 'margin-top:10px;padding:10px;border-radius:8px;background:' + (on ? '#fffbeb;border:1px solid #d97706' : '#f1f5f9;border:1px solid #cbd5e1');
+    var pt = document.createElement('div'); pt.textContent = on ? 'Practice mode is ON. The Office Tools buttons save nothing.' : 'Practice mode is off. The buttons save to LightningStep.'; pm.appendChild(pt);
+    var pb = document.createElement('button'); pb.type = 'button'; pb.id = 'chot-help-practice';
+    pb.textContent = on ? 'Turn practice mode off' : 'Turn practice mode on';
+    pb.style.cssText = 'margin-top:6px;padding:7px 12px;border-radius:8px;border:0;background:#475569;color:#fff;font-weight:600;cursor:pointer';
+    pb.onclick = function () {
+      if (NP.busy() || DCH.busy() || INS.busy() || VER.busy() || ECN.busy()) { alert('Still working. Please wait until it finishes.'); return; }
+      if (!confirm(on ? 'Turn practice mode OFF? After this the buttons save to LightningStep for real.' : 'Turn practice mode ON? The Office Tools buttons will save nothing until you turn it off.')) return;
+      try { if (on) localStorage.removeItem(PRACTICE_KEY); else localStorage.setItem(PRACTICE_KEY, '1'); } catch (e) { alert('Practice mode could not be changed on this computer. Tell Mendy.'); return; }
+      location.reload();
+    };
+    pm.appendChild(pb);
+    box.appendChild(pm);
+    var hideTip = document.createElement('div'); hideTip.style.cssText = 'margin-top:8px;color:#333;font-size:13px'; hideTip.textContent = 'Buttons in the way? Click Hide at the left end of the bar. The small arrow at the bottom left brings them back.'; box.appendChild(hideTip);
+    var ver = document.createElement('div'); ver.style.cssText = 'margin-top:8px;color:#777;font-size:12px'; ver.textContent = 'CrossHope Office Tools ' + VERSION + '. Stuck? Ask Mendy.'; box.appendChild(ver);
+    document.body.appendChild(box);
+    document.getElementById('chot-help-x').onclick = function () { box.remove(); };
+  }
+

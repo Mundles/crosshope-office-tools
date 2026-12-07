@@ -1,0 +1,10 @@
+{
+  "name": "crosshope-office-manager-tools",
+  "private": true,
+  "description": "CrossHope Office Tools for the office manager (Tampermonkey userscript for LightningStep). Source parts in src/, built into ../office-manager.user.js.",
+  "scripts": {
+    "build": "node build.js",
+    "check": "node build.js --check",
+    "test": "node --test tests/rules.test.js"
+  }
+}

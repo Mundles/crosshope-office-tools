@@ -3306,7 +3306,7 @@ var ATT = (function () {
   var tok = function () { return document.querySelector('meta[name="csrf-token"]').content; };
   var COLOR = '#15803d';
   var LOC = 21;
-  var state = { running: false, date: '', rows: { PHP: [], IOP: [] }, sessions: { PHP: [], IOP: [] }, censusToday: null, msg: '' };
+  var state = { running: false, gen: 0, date: '', rows: { PHP: [], IOP: [] }, sessions: { PHP: [], IOP: [] }, msg: '' };
 
   // Today's date in Pine Bluff (Central time), "YYYY-MM-DD".
   function todayCT() {
@@ -3354,7 +3354,15 @@ var ATT = (function () {
     }
     var out = { PHP: joinAttendance(enrolled, attended, rosters.PHP, 'PHP'), IOP: joinAttendance(enrolled, attended, rosters.IOP, 'IOP') };
     ['PHP', 'IOP'].forEach(function (p) { out[p].forEach(function (r) { if (!r.clientId && censusIds[r.key]) { r.clientId = censusIds[r.key].clientId; r.inquiryId = censusIds[r.key].inquiryId; } }); });
-    state.rows = out; state.sessions = sessions;
+    return { rows: out, sessions: sessions };
+  }
+  // Reads the chosen day again. An answer for a day that is no longer chosen (she changed the date while it loaded)
+  // is thrown away, so a slow earlier read can't overwrite a newer one (seen in the 7 Dec test).
+  async function reload() {
+    var gen = ++state.gen, date = state.date;
+    var r = await load(date);
+    if (gen !== state.gen || date !== state.date) return false;
+    state.rows = r.rows; state.sessions = r.sessions; return true;
   }
 
   function sessionLine(p) {
@@ -3394,7 +3402,7 @@ var ATT = (function () {
     var body = $id('chot-att-body'); if (!body) return;
     if (msg !== undefined) state.msg = msg;
     body.innerHTML = '<div style="color:#555;margin-top:10px">Reading LightningStep...</div>';
-    try { await load(state.date); draw(); }
+    try { if (await reload()) draw(); }
     catch (e) { body.innerHTML = '<div style="color:#b91c1c;margin-top:10px">' + esc(e.message) + ' Make sure you are signed in, then click Check again.</div>'; }
   }
   function find(p, censusId) { return (state.rows[p] || []).filter(function (r) { return r.censusId === censusId; })[0]; }
@@ -3416,7 +3424,7 @@ var ATT = (function () {
             extra = e.ok ? ' Added to the ' + p + ' group list for Connie.' : ' <span style="color:#b45309">Couldn\'t add them to the ' + p + ' group list (' + e.status + '). Tell Connie.</span>';
           } else extra = ' <span style="color:#b45309">They\'re not on the ' + p + ' group list for that day. Tell Connie.</span>';
         }
-        await load(state.date);
+        await reload();
         var now = find(p, censusId);
         state.msg = now && now.attended ? '<b style="color:#15803d">' + esc(r.short) + ' is checked in.</b>' + extra : '<span style="color:#b91c1c">' + esc(r.short) + ' doesn\'t show as checked in yet. Click Check again in a moment, then tell Mendy if it still doesn\'t.</span>';
         draw();
@@ -3426,7 +3434,7 @@ var ATT = (function () {
         if (!confirm('Undo the check-in for ' + r.short + ' on ' + usDate(state.date) + '? The day comes off the census.')) return;
         var u = await send('DELETE', '/attendance/unmarkattended/' + r.censusId, null, 'Undo check-in');
         if (u.practice) { await refresh('Practice mode: the check-in was not undone.'); return; }
-        await load(state.date);
+        await reload();
         var after = find(p, censusId);
         state.msg = after && !after.attended ? 'The check-in for ' + esc(r.short) + ' was undone.' : '<span style="color:#b91c1c">The check-in for ' + esc(r.short) + ' still shows. Tell Mendy.</span>';
         draw();

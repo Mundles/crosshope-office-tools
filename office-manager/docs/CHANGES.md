@@ -1,6 +1,6 @@
 # Office Tools: changes
 
-## 0.4.1 (7 Dec 2026, about 5:20 PM ET): Attendance safety checks
+## 0.4.1 (7 Dec 2026, about 4:10 PM ET): Attendance safety checks
 
 - Check in is for **today only**. Earlier days show what was marked, and a check-in can still be undone there.
 - No Check in for a patient Connie marked **absent** in group that day ("Marked absent in group"): checking them in would make an absent day billable.

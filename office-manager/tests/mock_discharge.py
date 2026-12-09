@@ -23,7 +23,7 @@ PEOPLE = {21: ('practice', 'pat', 'IOP. 1'), 22: ('sample', 'bea', 'PHP.'), 23: 
 S = {
     'census': {21: {'isdc': 0}, 22: {'isdc': 0}, 23: {'isdc': 0}, 24: {'isdc': 0}},
     'adm': {21: {'status': 'Admitted'}, 22: {'status': 'Admitted'}, 23: {'status': 'Admitted'}, 24: {'status': 'Admitted'}},
-    'fail_save': set(), 'no_job': set(), 'leak': False,
+    'fail_save': set(), 'no_job': set(), 'leak': False, 'job_later': {},
     'activity': {5021: ['Finished job for admission changes'], 5022: []},  # an older job on Pat's admission
     'att': {},   # date -> ['Last, First']
     'docs': {},  # client id -> [{datedoc iso, notename}]
@@ -109,7 +109,7 @@ def handle(route, req):
         cid = int(prm.get('client_id', 0)); a = S['adm'].get(cid, {})
         row = {'id': 5000 + cid, 'status': '<span class="badge">%s</span>' % a.get('status', ''), 'subprogram': PEOPLE[cid][2],
                'datetimeadmission': '2026-11-01 09:00:00', 'datedischargetransfer': ('%s %s' % (a['date'], a['time'])) if a.get('date') else None,
-               'dctype': TYPES.get(a.get('type', ''), '')}
+               'dctype': ('Discharge ' + TYPES[a['type']]) if a.get('type') in TYPES else 'Not Applicable'}  # as live: "Discharge Other Than Successful"
         return J({'data': [row]})
     if path == '/attendance/attendeddatatable':
         return J({'data': [{'name': n, 'programname': 'IOP. 1', 'unenrollbutton': "<button value='1'>-</button>"} for n in S['att'].get(prm.get('datechosen'), [])]})
@@ -120,6 +120,9 @@ def handle(route, req):
         key = 'notename' if path.endswith('getnotes') else 'assessname'
         return J({'data': [{'client_id': str(c2), key: d['name'], 'datedoc': MDY(d['datedoc']) if key == 'notename' else d['datedoc'], 'dss': 'No', 'staffname': 'Taute, Connie'} for c2, d in rows]})
     m = re.match(r'^/activity/datatable/admissions/(\d+)$', path)
+    if m and S['job_later'].get(int(m.group(1))):
+        S['job_later'][int(m.group(1))] -= 1
+        if not S['job_later'][int(m.group(1))]: S['activity'][int(m.group(1))].append('Finished job for admission changes for admission id %s' % m.group(1))
     if m: return J({'draw': 0, 'recordsTotal': 1, 'data': [{'id': i, 'description': x} for i, x in enumerate(S['activity'].get(int(m.group(1)), []))]})
     m = re.match(r'^/api/v1/inquiries/(\d+)/appointments$', path)
     if m:
@@ -133,7 +136,9 @@ def handle(route, req):
         if prm.get('status') == 'Discharged' and cid not in S['fail_save']:
             S['adm'][cid] = {'status': 'Discharged', 'date': prm.get('datedischarge'), 'time': prm.get('timedischarge'), 'type': prm.get('dctype_id'), 'code': prm.get('dcstatuscode')}
             if prm.get('approved') == '1' and cid not in S['no_job']:
-                S['activity'].setdefault(adm, []).extend(['Starting job for admission changes', 'Is Auto Charge updated from: <b>1</b> to: <b>0</b>', 'Finished job for admission changes'])
+                # As live: the job's rows show up a few reads later, not with the save.
+                S['activity'].setdefault(adm, []).extend(['Is Auto Charge updated from: <b>1</b> to: <b>0</b>', 'Starting job for admission changes'])
+                S['job_later'][adm] = 3
             if prm.get('datedischarge', '') < TODAY: S['census'].pop(cid, None)
             elif cid in S['census']: S['census'][cid]['isdc'] = 1
             S['appts'][100 + cid] = [x for x in S['appts'].get(100 + cid, []) if x['type'] != 'group']  # the discharge takes them off group events
@@ -210,7 +215,7 @@ def run():
         pg.evaluate('() => localStorage.removeItem("chot-practice")')
         # 7. The real late discharge: Save, Approve change, the approval box, CONFIRM, then every step checked.
         dialogs.clear()
-        txt = go_wait(['fully discharged', 'need a look', 'didn\'t confirm', 'Stopped'], 90000)
+        txt = go_wait(['fully discharged', 'need a look', 'didn\'t confirm', 'Stopped'], 200000)
         R['late'] = txt
         p = S['posts'][-1][1] if S['posts'] else {}
         R['late_post'] = {k: p.get(k) for k in ('status', 'datedischarge', 'timedischarge', 'dctype_id', 'dcstatuscode', 'approved', 'isfollowup')}
@@ -230,7 +235,7 @@ def run():
         if 'Bea Sample' not in R['chart_first']: bad.append('the chart\'s patient was not offered first: %r' % R['chart_first'])
         pg.click('#chot-dc-pr div'); pg.wait_for_selector('#chot-dc-go'); pg.wait_for_timeout(400)
         pg.check('input[name=chot-dc-why][value=done]'); pg.fill('#chot-dc-t', NOW.strftime('%H:%M')); pg.fill('#chot-dc-r', 'TEST completed the program')
-        n = posts(); txt = go_wait(['fully discharged', 'need a look', 'didn\'t confirm', 'Stopped'], 90000)
+        n = posts(); txt = go_wait(['fully discharged', 'need a look', 'didn\'t confirm', 'Stopped'], 200000)
         R['same_day'] = txt
         p = S['posts'][-1][1] if posts() > n else {}
         if p.get('approved') != '0' or p.get('dctype_id') != '1' or p.get('dcstatuscode') != '01' or p.get('datedischarge') != TODAY: bad.append('same-day post: %s' % {k: p.get(k) for k in ('approved', 'dctype_id', 'dcstatuscode', 'datedischarge')})
@@ -259,7 +264,7 @@ def run():
         pick('tom')
         if 'Still working' in ' '.join(dialogs): bad.append('the tool stayed stuck after the box went away')
         S['fail_save'].add(24); n = posts()
-        txt = go_wait(['fully discharged', 'need a look', 'didn\'t confirm', 'Stopped'], 90000)
+        txt = go_wait(['fully discharged', 'need a look', 'didn\'t confirm', 'Stopped'], 200000)
         R['fail_save'] = txt
         if 'didn\'t confirm' not in txt or posts() != n + 1: bad.append('a save that did not take: %r' % txt)
         pg.click('#chot-dc-x'); pick('tom')
@@ -268,7 +273,7 @@ def run():
         if pg.evaluate('() => document.getElementById("chot-dc-r").value') != 'TEST staff discharged him': bad.append('typing lost after a failed save')
         S['fail_save'].discard(24); S['no_job'].add(24); n = posts(); dialogs.clear()
         pg.evaluate('() => { var g = document.getElementById("chot-dc-go"); g.onclick(); g.onclick(); }')
-        pg.wait_for_function('() => /fully discharged|need a look|didn.t confirm|Stopped/.test(document.getElementById("chot-dc-log").innerText)', timeout=90000)
+        pg.wait_for_function('() => /fully discharged|need a look|didn.t confirm|Stopped/.test(document.getElementById("chot-dc-log").innerText)', timeout=200000)
         txt = log(); R['double'] = (posts() - n, len([d for d in dialogs if 'Discharge Tom' in d]), txt)
         if posts() != n + 1 or R['double'][1] != 1: bad.append('a double click: %d saves, %d questions' % (posts() - n, R['double'][1]))
         if 'need a look' not in txt or 'update job for the change doesn\'t show yet' not in txt: bad.append('a missing update job did not show amber: %r' % txt)

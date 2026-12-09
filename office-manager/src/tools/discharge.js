@@ -167,11 +167,12 @@ var DCH = (function () {
       return { finished: c(/Finished job for admission changes/gi), started: c(/Starting job for admission changes/gi), autocharge: c(/Is Auto Charge updated from:?\s*1 to:?\s*0/gi) };
     } catch (e) { return null; }
   }
-  async function jobStep(P, before, expect) {
+  async function jobStep(P, before, expect, log) {
     if (!before) return [expect ? 'warn' : 'info', 'Activity History: couldn\'t be read before the save, so the update job wasn\'t checked. Look at the admission\'s Activity History.'];
     var h = null;
-    for (var n = 0; n < (expect ? 8 : 1); n++) { // a discharge for today has no job to wait for
-      if (n) await sleep(3000);
+    // Seen live 9 Dec 2026: the job can finish 30 seconds or more after CONFIRM, so this waits up to 2 minutes.
+    for (var n = 0; n < (expect ? 40 : 1); n++) { // a discharge for today has no job to wait for
+      if (n) { await sleep(3000); if (log) log('Waiting for LightningStep to finish updating (' + (n * 3) + ' seconds)'); }
       h = await history(P.adm);
       if (h && h.finished > before.finished) break;
     }
@@ -184,7 +185,8 @@ var DCH = (function () {
   // 0.5.0: what the admissions list now says for this admission: the date and the type she picked.
   var TYPES = { '1': 'Successful', '2': 'Other Than Successful', '3': 'Against Staff Advice', '4': 'At Staff Request', '5': 'Transfer to Different Level of Care' };
   function rowStep(row, dd, why) {
-    var dt = strip(row && row.datedischargetransfer), ty = strip(row && row.dctype), want = DC[why].type;
+    // Seen live 9 Dec 2026: dctype reads "Discharge Other Than Successful" (with "Discharge " in front).
+    var dt = strip(row && row.datedischargetransfer), ty = strip(row && row.dctype).replace(/^discharge\s+/i, ''), want = DC[why].type;
     var dateOk = dt.indexOf(dd) > -1 || dt.indexOf(mdy(dd)) > -1;
     var typeOk = ty === want || ty.toLowerCase() === String(TYPES[want] || '').toLowerCase();
     if (dateOk && typeOk) return ['ok', 'Admissions list: discharge date ' + mdy(dd) + ', type ' + TYPES[want] + '.'];
@@ -433,11 +435,11 @@ var DCH = (function () {
       }
       // 0.5.0: the discharge is saved. Every step after it is checked and shown, so nothing is left half done.
       DRAFT.clear(dkey);
-      lg.textContent = 'Discharged. Checking every step after it (this takes up to a minute)...';
+      lg.textContent = 'Discharged. Checking every step after it (this can take up to 2 minutes)...';
       var steps = [['ok', 'Admission ' + P.adm + ' saved as Discharged: ' + mdy(dd) + ' at ' + t12(tt) + ' (' + DC[why].label + ').']];
       steps.push(pressed && trouble ? ['warn', 'LightningStep\'s own steps ended with a hiccup (' + String(trouble.message || trouble).slice(0, 120) + '), but its admissions list shows the discharge. Open the admission and look.'] : seen.approval ? ['ok', 'LightningStep\'s steps went through: Save, Approve change, the approval box and CONFIRM.'] : ['ok', 'LightningStep took the Save (no review step was needed).']);
       steps.push(rowStep(arow, dd, why));
-      steps.push(await jobStep(P, hist0, dd < CT().date));
+      steps.push(await jobStep(P, hist0, dd < CT().date, function (m) { lg.textContent = m + '...'; }));
       steps.push(await censusStep(P, dd));
       steps.push(await calendarStep(P));
       steps.push(['info', 'If ' + P.short + ' lives at Unity Living, tell Jason the discharge date.']);

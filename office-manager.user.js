@@ -1148,7 +1148,7 @@ async function pdfText(bytes, inflate) {
       ['Insurance', 'insurance', 'For a patient whose insurance changed. Open the chart, click Insurance and paste the newest VOB message. It adds the new insurance as Primary, ends the old one or keeps it as secondary, and gives you a message to paste in the VOB chat.'],
       ['Verify insurance', 'verify', 'When the VOB is done, marks an insurance Verified with the date, the rep and the call reference. Open the chart first.'],
       ['Emergency contact', 'contact', 'Adds an emergency contact to the chart: the name, the relationship and the phone. Open the chart first.'],
-      ['Discharge a patient', 'discharge', 'Discharges a patient who has left. Type the name and pick the patient (on a chart, that patient is picked for you). You pick why and when. It goes through every LightningStep step, then checks that the admission says Discharged, that the census dropped them and what is left on the calendar.'],
+      ['Discharge a patient', 'discharge', 'Discharges a patient who has left. Type the name and pick the patient (on a chart, that patient is picked for you). You pick why and when. First it stops if attendance or a note is dated after that day. It goes through every LightningStep step, then checks each one: the admission says Discharged with that date and type, LightningStep finished updating, the census dropped them, and nothing is left on the calendar.'],
       ['ROI', 'roi', 'Starts a Release of Information for a patient. You fill in who it goes to and get it signed.'],
       ['New letter', 'newLetter', 'Opens a new letter on CrossHope letterhead in Word. If SharePoint shows "Something went wrong" the first time, close that tab and click New letter again.'],
       ['Practice mode', 'practice', 'Lets you try the buttons. They save nothing while it is on.']
@@ -2354,7 +2354,11 @@ var DCH = (function () {
     try {
       var r = await chotFetch('/activity/datatable/admissions/' + encodeURIComponent(adm), { credentials: 'same-origin', headers: { 'X-Requested-With': 'XMLHttpRequest', 'Accept': 'application/json' } });
       if (!r.ok) return null;
-      var t = await r.text(), c = function (re) { return (t.match(re) || []).length; };
+      // Seen live 9 Dec 2026: JSON { data: [{ id, description, ... }] }, descriptions with <b> tags around the values.
+      var raw = await r.text(), t = raw;
+      try { var j = JSON.parse(raw); if (j && Array.isArray(j.data)) t = j.data.map(function (x) { return x && typeof x === 'object' ? Object.keys(x).map(function (k) { return String(x[k] == null ? '' : x[k]); }).join(' ') : String(x); }).join('\n'); } catch (e) {}
+      t = t.replace(/<[^>]*>/g, ' ').replace(/[ \t]+/g, ' ');
+      var c = function (re) { return (t.match(re) || []).length; };
       return { finished: c(/Finished job for admission changes/gi), started: c(/Starting job for admission changes/gi), autocharge: c(/Is Auto Charge updated from:?\s*1 to:?\s*0/gi) };
     } catch (e) { return null; }
   }

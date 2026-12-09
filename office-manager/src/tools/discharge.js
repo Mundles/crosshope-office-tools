@@ -148,7 +148,11 @@ var DCH = (function () {
     try {
       var r = await chotFetch('/activity/datatable/admissions/' + encodeURIComponent(adm), { credentials: 'same-origin', headers: { 'X-Requested-With': 'XMLHttpRequest', 'Accept': 'application/json' } });
       if (!r.ok) return null;
-      var t = await r.text(), c = function (re) { return (t.match(re) || []).length; };
+      // Seen live 9 Dec 2026: JSON { data: [{ id, description, ... }] }, descriptions with <b> tags around the values.
+      var raw = await r.text(), t = raw;
+      try { var j = JSON.parse(raw); if (j && Array.isArray(j.data)) t = j.data.map(function (x) { return x && typeof x === 'object' ? Object.keys(x).map(function (k) { return String(x[k] == null ? '' : x[k]); }).join(' ') : String(x); }).join('\n'); } catch (e) {}
+      t = t.replace(/<[^>]*>/g, ' ').replace(/[ \t]+/g, ' ');
+      var c = function (re) { return (t.match(re) || []).length; };
       return { finished: c(/Finished job for admission changes/gi), started: c(/Starting job for admission changes/gi), autocharge: c(/Is Auto Charge updated from:?\s*1 to:?\s*0/gi) };
     } catch (e) { return null; }
   }

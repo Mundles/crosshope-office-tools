@@ -118,7 +118,7 @@ def handle(route, req):
         key = 'notename' if path.endswith('getnotes') else 'assessname'
         return J({'data': [{'client_id': str(cid), key: d['name'], 'datedoc': MDY(d['datedoc']) if key == 'notename' else d['datedoc'], 'dss': 'No', 'staffname': 'Taute, Connie'} for d in rows]})
     m = re.match(r'^/activity/datatable/admissions/(\d+)$', path)
-    if m: return J({'data': [[x] for x in S['activity'].get(int(m.group(1)), [])]})
+    if m: return J({'draw': 0, 'recordsTotal': 1, 'data': [{'id': i, 'description': x} for i, x in enumerate(S['activity'].get(int(m.group(1)), []))]})
     m = re.match(r'^/api/v1/inquiries/(\d+)/appointments$', path)
     if m:
         rows = S['appts'].get(int(m.group(1)), [])
@@ -131,7 +131,7 @@ def handle(route, req):
         if prm.get('status') == 'Discharged':
             S['adm'][cid] = {'status': 'Discharged', 'date': prm.get('datedischarge'), 'time': prm.get('timedischarge'), 'type': prm.get('dctype_id'), 'code': prm.get('dcstatuscode')}
             if prm.get('approved') == '1':
-                S['activity'].setdefault(adm, []).extend(['Starting job for admission changes', 'Is Auto Charge updated from: 1 to: 0', 'Finished job for admission changes'])
+                S['activity'].setdefault(adm, []).extend(['Starting job for admission changes', 'Is Auto Charge updated from: <b>1</b> to: <b>0</b>', 'Finished job for admission changes'])
             if prm.get('datedischarge', '') < TODAY: S['census'].pop(cid, None)
             elif cid in S['census']: S['census'][cid]['isdc'] = 1
             S['appts'][100 + cid] = [x for x in S['appts'].get(100 + cid, []) if x['type'] != 'group']  # the discharge takes them off group events

@@ -53,7 +53,8 @@ var DCH = (function () {
   // the approval box opens for her own discharge. If LightningStep sends the change to someone else to approve
   // instead, the approval box does not open here. The panel then looks at the admissions list before it says
   // anything, and ends on "LightningStep didn't confirm the discharge".
-  async function approveFlow(w, reason, log, editPath) {
+  async function approveFlow(w, reason, log, editPath, seen) {
+    seen = seen || {};
     // Everything is looked up afresh in the frame's CURRENT page, every time. A document or a jQuery kept from
     // before the frame moved on is stale: it is never read, and nothing in it is trusted. None of these throws.
     var gone = function () { return leftPage(w, editPath); };
@@ -79,7 +80,7 @@ var DCH = (function () {
     if (!yes.checked) { var lab = one('label[for="approvalYes"]'); if (lab) lab.click(); if (!yes.checked) { yes.checked = true; jq(yes).trigger('change'); } }
     if (!yes.checked) throw new Error('Couldn\'t tick "update the affected items".');
     jq('#approvalReason').val(reason).trigger('input').trigger('change');
-    press(okBtn, 'Discharge: confirm the approval box');
+    press(okBtn, 'Discharge: confirm the approval box'); seen.approval = true;
     // SweetAlert: type CONFIRM
     for (var k3 = 0; k3 < 30; k3++) {
       await sleep(400);
@@ -102,9 +103,10 @@ var DCH = (function () {
   // TODO(live): on an inquiry page this takes the FIRST /client/index/<number> link in the page as this person's
   // chart. Check that the inquiry page of a not-admitted person has no such link to anyone else (a recent
   // patients menu, a duplicate list). Chart check does not use this: it matches the census row by inquiry id.
-  async function patient() {
-    var cid = (location.pathname.match(/\/client\/index\/(\d+)/) || [])[1];
-    var inq = (location.pathname.match(/\/inquiry\/show\/(\d+)/) || [])[1];
+  // 0.5.0: `pick` is the patient picked in "Discharge a patient" ({ cid, inq }); without it, the open chart.
+  async function patient(pick) {
+    var cid = pick && pick.cid ? String(pick.cid) : (location.pathname.match(/\/client\/index\/(\d+)/) || [])[1];
+    var inq = pick && pick.cid ? (pick.inq ? String(pick.inq) : '') : (location.pathname.match(/\/inquiry\/show\/(\d+)/) || [])[1];
     if (!cid && inq) { var ih = await (await chotFetch('/inquiry/show/' + inq, { credentials: 'same-origin' })).text(); cid = (ih.match(/\/client\/index\/(\d+)/) || [])[1]; }
     if (!cid) throw new Error('Open the patient\'s chart first.');
     var cen = await post('/home/census', { draw: 1, start: 0, length: 2000, 'programfilter[]': 0 });
@@ -122,6 +124,156 @@ var DCH = (function () {
     return { cid: cid, inq: inq, adm: String(cur.id), program: strip(row.pgmname), payer: strip(row.payor), name: (first + ' ' + last).trim(), short: first + ' ' + last.slice(0, 1).toUpperCase() + '.', since: row.datepgmadmission || '', admDate: String(cur.datetimeadmission || '') };
   }
 
+  // 0.5.0: after the discharge, is the patient off the census? A discharge for an earlier day drops the days after
+  // it, so today's census should no longer list them. A discharge for today keeps today as their last census day.
+  async function censusStep(P, dd) {
+    var today = CT().date, tries = 5;
+    for (var n = 0; n < tries; n++) {
+      if (n) await sleep(3000);
+      try {
+        var cen = await post('/home/census', { draw: 1, start: 0, length: 2000, 'programfilter[]': 0 });
+        var mine = (cen.data || []).filter(function (r) { return String(r.client_id) === String(P.cid) && /Cross Hope/i.test(strip(r.location)); });
+        // Same-day discharge: today stays as the last census day, marked discharged (isdc 1).
+        if (dd >= today) { if (!mine.length || mine.some(function (r) { return String(r.isdc) === '1'; })) return ['ok', 'Census: today (' + mdy(today) + ') is their last day, marked discharged.']; continue; }
+        if (!mine.length) return ['ok', 'Census: off the census after ' + mdy(dd) + '.'];
+      } catch (e) { if (n === tries - 1) return ['warn', 'Census: couldn\'t read it. Look at the census to make sure they are off it.']; }
+    }
+    return ['warn', dd >= today ? 'Census: today\'s census doesn\'t show them as discharged yet. Look again in a few minutes, then tell Mendy.' : 'Census: still on today\'s census. Tell Mendy.'];
+  }
+  // 0.5.0: the admission's own history (Activity History). After a discharge with the review step, LightningStep runs
+  // a job that drops the census days after the date, takes them off future group events and turns auto-charge off
+  // (seen live 26 Oct and 17 Nov 2026: "Starting/Finished job for admission changes", "Is Auto Charge updated from:
+  // 1 to: 0"). Only counts are read here, before and after the save, so an older job on the same admission can't count.
+  async function history(adm) {
+    try {
+      var r = await chotFetch('/activity/datatable/admissions/' + encodeURIComponent(adm), { credentials: 'same-origin', headers: { 'X-Requested-With': 'XMLHttpRequest', 'Accept': 'application/json' } });
+      if (!r.ok) return null;
+      var t = await r.text(), c = function (re) { return (t.match(re) || []).length; };
+      return { finished: c(/Finished job for admission changes/gi), started: c(/Starting job for admission changes/gi), autocharge: c(/Is Auto Charge updated from:?\s*1 to:?\s*0/gi) };
+    } catch (e) { return null; }
+  }
+  async function jobStep(P, before, approval) {
+    if (!before) return ['info', 'Activity History: couldn\'t be read before the save, so the update job wasn\'t checked. Look at the admission\'s Activity History.'];
+    var h = null;
+    for (var n = 0; n < (approval ? 8 : 1); n++) { // a discharge for today has no job to wait for
+      if (n) await sleep(3000);
+      h = await history(P.adm);
+      if (h && h.finished > before.finished) break;
+    }
+    var off = h && h.autocharge > before.autocharge ? ' Auto-charge was turned off.' : '';
+    if (h && h.finished > before.finished) return ['ok', 'Activity History: LightningStep finished its update job (census days, charges, group events).' + off];
+    if (!approval) return ['info', 'Activity History: no update job was needed (a discharge for today has no later days to drop).' + off];
+    if (h && h.started > before.started) return ['warn', 'Activity History: LightningStep started its update job but it hasn\'t finished yet. Look again in a few minutes. If it never finishes, tell Mendy.'];
+    return ['warn', 'Activity History: the update job for the change doesn\'t show yet. Look at the admission\'s Activity History in a few minutes. If it isn\'t there, tell Mendy.'];
+  }
+  // 0.5.0: what the admissions list now says for this admission: the date and the type she picked.
+  var TYPES = { '1': 'Successful', '2': 'Other Than Successful', '3': 'Against Staff Advice', '4': 'At Staff Request', '5': 'Transfer to Different Level of Care' };
+  function rowStep(row, dd, why) {
+    var dt = strip(row && row.datedischargetransfer), ty = strip(row && row.dctype), want = DC[why].type;
+    var dateOk = dt.indexOf(dd) > -1 || dt.indexOf(mdy(dd)) > -1;
+    var typeOk = ty === want || ty.toLowerCase() === String(TYPES[want] || '').toLowerCase();
+    if (dateOk && typeOk) return ['ok', 'Admissions list: discharge date ' + mdy(dd) + ', type ' + TYPES[want] + '.'];
+    return ['warn', 'Admissions list shows ' + (dt ? 'date "' + dt + '"' : 'no date') + ' and ' + (ty ? 'type "' + ty + '"' : 'no type') + '. She picked ' + mdy(dd) + ', ' + TYPES[want] + '. Open the admission and check it. If it\'s wrong, tell Mendy.'];
+  }
+  // 0.5.0: notes and assessments dated after the discharge date (Staff Documentation, any staff). They must be
+  // retired first (Connie: Entered in Error), or the date is wrong. Retired ones don't come back from this list.
+  async function docsAfter(P, dd) {
+    var from = new Date(dd + 'T12:00:00'); from = new Date(from.getTime() + 864e5).toISOString().slice(0, 10);
+    var today = CT().date, out = [];
+    if (from > today) return out;
+    var q = { datestart: from, dateend: today, location_id: 0, staff_id: 0, client_id: P.cid, signed: '', episode_type: '', draw: 1, start: 0, length: 500 };
+    var a = await post('/dbstaffdoc/getnotes', q), b = await post('/dbstaffdoc/getassessments', q);
+    if (!a || !Array.isArray(a.data) || !b || !Array.isArray(b.data)) throw new Error('The documents list couldn\'t be read.');
+    a.data.concat(b.data).forEach(function (r) {
+      if (String(r.client_id || P.cid) !== String(P.cid)) return;
+      out.push(strip(r.notename || r.assessname || 'A document') + ' (' + strip(r.datedoc) + (strip(r.dss) === 'No' ? ', not signed' : '') + (r.staffname ? ', ' + strip(r.staffname) : '') + ')');
+    });
+    return out;
+  }
+  // 0.5.0: what is still on the calendar for them after today (read only). Group sessions and one-to-one visits
+  // are counted apart. Rows that are cancelled, no-shows, deleted or completed don't count.
+  async function calendarStep(P) {
+    var now = CT(), nowIso = now.date + 'T' + now.time, groups = 0, visits = 0, other = 0, rows = [], total = 0, ok = false;
+    try {
+      for (var page = 1; page <= 5; page++) {
+        var res = await chotFetch('/api/v1/inquiries/' + encodeURIComponent(P.inq) + '/appointments?timeframe=upcoming&page=' + page + '&per_page=10', { credentials: 'same-origin', headers: { 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' } });
+        if (!res.ok) break;
+        var j = await res.json(); if (!j || !Array.isArray(j.data)) break;
+        ok = true; rows = rows.concat(j.data); total = j.meta ? Number(j.meta.total) || 0 : 0;
+        if (!j.data.length || rows.length >= total) break;
+      }
+    } catch (e) {}
+    if (!ok) return ['warn', 'Calendar: couldn\'t read it. Look at their appointments.'];
+    var gone = /^(deleted|noshow|client_cancelled|office_cancelled|completed)$/;
+    rows.forEach(function (a) {
+      if (!a || gone.test(String(a.status || '').trim().toLowerCase())) return;
+      var d = String(a.start_date || '').slice(0, 10), t = String(a.start_time || '').match(/^(\d{1,2}):(\d{2})/);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) return;
+      var when = d + 'T' + (t ? ('0' + t[1]).slice(-2) + ':' + t[2] : '23:59');
+      if (when <= nowIso) return;
+      var type = String(a.type || '').trim().toLowerCase();
+      if (type === 'group') groups++; else if (type === 'appointment') visits++; else other++;
+    });
+    var more = total > rows.length ? ' (the list has more rows than were read)' : '';
+    if (!groups && !visits && !other) return ['ok', 'Calendar: nothing left on it after today' + more + '.'];
+    var parts = [];
+    if (visits) parts.push(visits + ' appointment' + (visits > 1 ? 's' : ''));
+    if (groups) parts.push(groups + ' group session' + (groups > 1 ? 's' : ''));
+    if (other) parts.push(other + ' other calendar entr' + (other > 1 ? 'ies' : 'y'));
+    return ['warn', 'Calendar: ' + parts.join(' and ') + ' still on the calendar after today' + more + '. Tell Mendy so they come off.'];
+  }
+
+  // 0.5.0: "Discharge a patient" in the main row. Type the name and pick the patient from today's CrossHope census
+  // (PHP, IOP and Outpatient), then the same discharge as before. On a chart, that chart's patient is picked first.
+  var fromPicker = false;
+  function backLink() { return fromPicker ? '<div style="margin-top:12px"><button type="button" id="chot-dc-back" style="background:none;border:0;padding:0;color:#b91c1c;text-decoration:underline;cursor:pointer;font-size:14px">Pick a different patient</button></div>' : ''; }
+  function wireBack() { var b = $id('chot-dc-back'); if (b) b.onclick = function () { if (!state.running) openPicker(true); }; }
+  async function openPicker(again) {
+    if (state.running) { alert('Still working. Please wait until it finishes.'); return; }
+    fromPicker = true;
+    box('Discharge a patient', '<div style="margin:8px 0 6px;color:#333;font-size:14px">Type the patient\'s name, then click the right patient. The next screen asks why and when they left. Nothing is saved until you check it and click Check and discharge.</div>' +
+      '<input id="chot-dc-q" placeholder="Patient name" autocomplete="off" data-nodraft style="width:100%;box-sizing:border-box;font-size:17px;padding:10px;border:2px solid #999;border-radius:8px">' +
+      '<div id="chot-dc-pm" style="margin:8px 0;color:#555;font-size:14px">Loading the census...</div><div id="chot-dc-pr"></div>', '#b91c1c');
+    var rows = [];
+    try {
+      var j = await post('/home/census', { draw: 1, start: 0, length: 2000, 'programfilter[]': 0 });
+      var seen = {};
+      rows = (j.data || []).filter(function (r) { return /Cross Hope/i.test(strip(r.location)); }).map(function (r) {
+        var a = String(r.name || '').match(/<a\b[^>]*>([\s\S]*?)<\/a>/i), nm = String(r.lnamefname || '').split('|');
+        var full = a ? strip(a[1]) : (tc(strip(nm[1] || '')) + ' ' + tc(strip(nm[0] || ''))).trim();
+        return { cid: String(r.client_id || ''), inq: String(r.inquiry_id || ''), n: full, m: strip(r.mrn), p: strip(r.pgmname) };
+      }).filter(function (r) { if (!r.cid || seen[r.cid]) return false; seen[r.cid] = 1; return true; });
+    } catch (e) { var pm0 = $id('chot-dc-pm'); if (pm0) pm0.innerHTML = '<span style="color:#b91c1c">Couldn\'t load the census. Make sure you are signed in to LightningStep.</span>'; return; }
+    var q = $id('chot-dc-q'), pm = $id('chot-dc-pm'), pr = $id('chot-dc-pr');
+    if (!q) return; // closed meanwhile
+    var row = function (r) {
+      var d = document.createElement('div');
+      d.style.cssText = 'padding:10px;border:2px solid #ccc;border-radius:8px;margin:5px 0;cursor:pointer';
+      d.innerHTML = '<b></b> <span style="color:#555"></span>';
+      d.querySelector('b').textContent = r.n;
+      d.querySelector('span').textContent = (r.m ? 'MRN ' + r.m + ' \u00b7 ' : '') + r.p;
+      d.onclick = function () { openDischarge({ cid: r.cid, inq: r.inq }); };
+      return d;
+    };
+    var draw = function () {
+      pr.innerHTML = '';
+      var w = q.value.toLowerCase().replace(/,/g, ' ').trim().split(/\s+/).filter(Boolean);
+      if (!w.length || w.join('').length < 2) { pm.textContent = 'Type at least two letters of the name.'; return; }
+      var list = rows.filter(function (r) { var s2 = (r.n + ' ' + r.m).toLowerCase(); return w.every(function (x) { return s2.indexOf(x) > -1; }); }).slice(0, 15);
+      var close = false;
+      if (!list.length) { close = true; list = rows.filter(function (r) { var s2 = r.n.toLowerCase(); return w.some(function (x) { return x.length >= 3 && (s2.indexOf(x) > -1 || (x.length >= 4 && s2.indexOf(x.slice(0, 4)) > -1)); }); }).slice(0, 10); }
+      list.forEach(function (r) { pr.appendChild(row(r)); });
+      pm.textContent = !list.length ? 'No one on today\'s CrossHope census matches. Only admitted patients can be discharged.' : close ? 'No exact match. Did you mean one of these? Click the right patient.' : 'Click the right patient.';
+    };
+    q.oninput = draw;
+    // On a chart: that patient first.
+    var here = (location.pathname.match(/\/client\/index\/(\d+)/) || [])[1], hereInq = (location.pathname.match(/\/inquiry\/show\/(\d+)/) || [])[1];
+    var cur = rows.filter(function (r) { return (here && r.cid === here) || (hereInq && r.inq === hereInq); })[0];
+    if (cur && !again) { pm.textContent = 'This chart\'s patient. Click to go on, or type another name.'; pr.appendChild(row(cur)); }
+    else pm.textContent = rows.length ? 'Type at least two letters of the name.' : 'No one is on today\'s CrossHope census.';
+    q.focus();
+  }
+
   // ---------------- Discharge ----------------
   var DC = {
     done: { label: 'Completed the program', type: '1', code: '01' },
@@ -130,10 +282,11 @@ var DCH = (function () {
     hosp: { label: 'Went to a medical hospital', type: '5', code: '02' },
     psych: { label: 'Went to a psychiatric hospital', type: '5', code: '65' }
   };
-  async function openDischarge() {
+  async function openDischarge(pick) {
+    if (state.running) { alert('Still working. Please wait until it finishes.'); return; }
     var P;
-    box('Discharge', '<p>Loading...</p>');
-    try { P = await patient(); } catch (e) { box('Discharge', '<p style="color:#b91c1c">' + esc(e.message) + '</p>'); return; }
+    box('Discharge', '<p>Loading...</p>', '#b91c1c');
+    try { P = await patient(pick); } catch (e) { box('Discharge', '<p style="color:#b91c1c">' + esc(e.message) + '</p>' + backLink(), '#b91c1c'); wireBack(); return; }
     var now = CT();
     // 0.3.0: the payer shown is the chart's own active Primary. The census row's payer can lag behind an insurance
     // change made the same day (seen live 6 Dec 2026: the box said Medicaid Arkansas after BCBS became Primary).
@@ -144,7 +297,17 @@ var DCH = (function () {
       '<p style="margin:10px 0 4px"><b>When did they leave?</b> <input id="chot-dc-d" type="date" value="' + now.date + '"> <input id="chot-dc-t" type="time" value="' + now.time + '"></p>' +
       '<div style="font-size:13px;color:#555">"Last night" means 8:00 PM, "this morning" 9:00 AM. Use the last day they were here.</div>' +
       '<p style="margin:10px 0 4px"><b>What happened</b> (one line, it goes in the discharge reason)</p><input id="chot-dc-r" style="width:100%;box-sizing:border-box;padding:6px" placeholder="e.g. Left after group, told staff she was going home">' +
-      '<div id="chot-dc-log" style="margin:10px 0;font-size:14px"></div><button type="button" id="chot-dc-go" style="' + btnCss + '">Check and discharge</button>', '#b91c1c');
+      '<div id="chot-dc-log" style="margin:10px 0;font-size:14px"></div><button type="button" id="chot-dc-go" style="' + btnCss + '">Check and discharge</button>' + backLink(), '#b91c1c');
+    wireBack();
+    // 0.5.0: what she picks and types here is kept for this tab until the discharge is done (DRAFT).
+    var dkey = 'dc|' + P.cid, bx = $id('chot-dc');
+    DRAFT.attach(bx, dkey);
+    var was = DRAFT.extra(dkey);
+    if (DRAFT.restore(bx, dkey) || was.saving) {
+      DRAFT.note(bx, dkey, function () { openDischarge({ cid: P.cid, inq: P.inq }); },
+        was.saving ? 'This discharge was being saved when the box closed or the page changed. Look at the Admissions tab first: it may be done already. What you typed is below.' : null);
+      DRAFT.extra(dkey, { saving: false });
+    }
     $id('chot-dc-go').onclick = async function () {
       var why = (document.querySelector('input[name=chot-dc-why]:checked') || {}).value;
       var dd = $id('chot-dc-d').value, tt = $id('chot-dc-t').value, rr = $id('chot-dc-r').value.trim();
@@ -155,16 +318,21 @@ var DCH = (function () {
       lg.textContent = 'Checking attendance after ' + mdy(dd) + '...';
       var later = [];
       var dt = new Date(dd + 'T12:00:00');
-      for (var i = 1; i <= 7; i++) {
+      if ((new Date(CT().date + 'T12:00:00') - dt) / 864e5 > 31) { lg.innerHTML = '<span style="color:#b91c1c">That date is more than a month ago. Ask Mendy before discharging this far back.</span>'; return; }
+      for (var i = 1; i <= 31; i++) {
         var x = new Date(dt.getTime() + i * 864e5); var iso = x.toISOString().slice(0, 10); if (iso > CT().date) break;
         try { var a = await post('/attendance/attendeddatatable', { location_id: 21, datechosen: iso, service_id: 0, draw: 1, start: 0, length: 1000 }); if ((a.data || []).some(function (r) { return strip(r.name).toLowerCase().indexOf(P.name.split(' ').slice(-1)[0].toLowerCase()) > -1 && strip(r.name).toLowerCase().indexOf(P.name.split(' ')[0].toLowerCase()) > -1; })) later.push(mdy(iso)); } catch (e) {}
       }
       if (later.length) { lg.innerHTML = '<span style="color:#b91c1c">Stopped. ' + esc(P.short) + ' has attendance marked after the discharge date (' + later.join(', ') + '). Check the date, or ask Mendy.</span>'; return; }
+      lg.textContent = 'Checking notes after ' + mdy(dd) + '...';
+      var docs;
+      try { docs = await docsAfter(P, dd); } catch (e) { lg.innerHTML = '<span style="color:#b91c1c">Stopped. ' + esc(e.message) + ' Nothing was saved. Try again, or tell Mendy.</span>'; return; }
+      if (docs.length) { lg.innerHTML = '<div style="background:#fef2f2;border:2px solid #b91c1c;border-radius:8px;padding:10px"><b>Stopped. Nothing was saved.</b> ' + esc(P.short) + ' has ' + docs.length + ' note' + (docs.length > 1 ? 's' : '') + ' dated after ' + mdy(dd) + ':<ul style="margin:6px 0 6px 18px;padding:0">' + docs.slice(0, 8).map(function (x) { return '<li>' + esc(x) + '</li>'; }).join('') + '</ul>Check the date. If the date is right, those notes must be retired first (Connie marks them Entered in Error). Tell Mendy.</div>'; return; }
       if (!confirm((practiceOn() ? 'PRACTICE RUN. Nothing will be saved.\n\n' : '') + 'Discharge ' + P.name + ' on ' + mdy(dd) + ' at ' + t12(tt) + ' (' + DC[why].label + ')? This can\'t be undone here.')) return;
       state.running = true; $id('chot-dc-go').disabled = true;
       // `pressed` turns true the moment LightningStep's Save has really been clicked. From then on the discharge
       // may have gone through whatever happens next, so nothing is said until the admissions list has been read.
-      var fr, pressed = false, trouble = null;
+      var fr, pressed = false, trouble = null, seen = { approval: false }, hist0 = null;
       try {
         lg.textContent = 'Opening the admission...';
         fr = await frame('/admission/' + P.adm + '/edit');
@@ -178,10 +346,12 @@ var DCH = (function () {
         await sleep(400);
         var chk = { date: d.querySelector('[name=datedischarge]').value, time: d.querySelector('[name=timedischarge]').value, type: d.querySelector('[name=dctype_id]').value, code: d.querySelector('[name=dcstatuscode]').value, follow: fu ? fu.checked : false };
         if (chk.date !== dd || chk.time.slice(0, 5) !== tt || chk.type !== DC[why].type || chk.code !== DC[why].code || chk.follow) throw new Error('The form didn\'t take the values (' + JSON.stringify(chk) + '). Nothing was saved.');
+        hist0 = practiceOn() ? null : await history(P.adm);
         lg.textContent = 'Saving the discharge...';
+        if (!practiceOn()) DRAFT.extra(dkey, { saving: true });
         press(d.getElementById('btnsubmit'), 'Discharge: save the discharge');
         pressed = true;
-        await approveFlow(w, 'Discharge entered with ' + TOOL + ': ' + rr, function (m) { lg.textContent = m + '...'; }, '/admission/' + P.adm + '/edit');
+        await approveFlow(w, 'Discharge entered with ' + TOOL + ': ' + rr, function (m) { lg.textContent = m + '...'; }, '/admission/' + P.adm + '/edit', seen);
       } catch (e) {
         if (!pressed) {
           // Before Save: nothing was sent.
@@ -195,7 +365,8 @@ var DCH = (function () {
             lg.innerHTML = '<div style="background:#fffbeb;border:2px solid #d97706;border-radius:8px;padding:10px"><b>Practice run finished. Nothing was saved.</b> ' + esc(P.short) + ' is still admitted.<br>A real run saves the discharge for ' + mdy(dd) + ' at ' + esc(t12(tt)) + ' (' + esc(DC[why].label) + ').</div>';
             return;
           }
-          lg.innerHTML = '<div style="background:#fef2f2;border:2px solid #b91c1c;border-radius:8px;padding:10px"><b>Stopped.</b> ' + esc(e.message) + '<br>Check the Admissions tab before trying again.</div>';
+          DRAFT.extra(dkey, { saving: false }); $id('chot-dc-go').disabled = false;
+          lg.innerHTML = '<div style="background:#fef2f2;border:2px solid #b91c1c;border-radius:8px;padding:10px"><b>Stopped. Nothing was saved.</b> ' + esc(e.message) + '<br>What you typed is kept. Check the Admissions tab before trying again.</div>';
           return;
         }
         // After Save: the save may have worked all the same. Keep what went wrong, and look before saying anything.
@@ -205,23 +376,40 @@ var DCH = (function () {
       // 1.5 seconds apart, until this admission says Discharged. The frame stays until then, so a save that is
       // still on its way is not cut off.
       lg.textContent = 'Checking that LightningStep shows the discharge...';
-      var ok = false;
+      var ok = false, arow = null;
       for (var n = 0; n < 10 && !ok; n++) {
         if (n) await sleep(1500);
         try {
           var adm = await post('/admission/getadmissionsdatatable', { inquiry_id: P.inq, client_id: P.cid, profile: 'client', draw: 1 });
           var row = (adm.data || []).find(function (a) { return String(a.id) === P.adm; });
-          ok = !!(row && /discharg/i.test(strip(row.status)));
+          ok = !!(row && /discharg/i.test(strip(row.status))); if (ok) arow = row;
         } catch (x) {}
       }
       try { if (fr) fr.remove(); } catch (x) {}
-      state.running = false;
-      lg.innerHTML = ok ? '<div style="background:#f0fdf4;border:2px solid #166534;border-radius:8px;padding:10px"><b>Done.</b> ' + esc(P.short) + ' is discharged as of ' + mdy(dd) + ' at ' + esc(t12(tt)) + ' (' + esc(DC[why].label) + ').<br>Unity Living: tell Jason the discharge date if they live there.</div>'
-        : '<div style="background:#fef2f2;border:2px solid #b91c1c;border-radius:8px;padding:10px"><b>LightningStep didn\'t confirm the discharge.</b> Open the Admissions tab and look before you try again.' +
+      if (!ok) {
+        state.running = false;
+        lg.innerHTML = '<div style="background:#fef2f2;border:2px solid #b91c1c;border-radius:8px;padding:10px"><b>LightningStep didn\'t confirm the discharge.</b> Open the Admissions tab and look before you try again.' +
           (trouble && trouble.message ? '<div style="margin-top:6px;font-size:13px;color:#555">What the tool saw: ' + esc(trouble.message) + '</div>' : '') + '</div>';
+        return;
+      }
+      // 0.5.0: the discharge is saved. Every step after it is checked and shown, so nothing is left half done.
+      DRAFT.clear(dkey);
+      lg.textContent = 'Discharged. Checking every step after it (this takes up to a minute)...';
+      var steps = [['ok', 'Admission ' + P.adm + ' saved as Discharged: ' + mdy(dd) + ' at ' + t12(tt) + ' (' + DC[why].label + ').']];
+      steps.push(['ok', pressed && trouble ? 'LightningStep\'s own steps ended with a hiccup, but its admissions list shows the discharge.' : seen.approval ? 'LightningStep\'s steps went through: Save, Approve change, the approval box and CONFIRM.' : 'LightningStep took the Save (no review step was needed).']);
+      steps.push(rowStep(arow, dd, why));
+      steps.push(await jobStep(P, hist0, seen.approval));
+      steps.push(await censusStep(P, dd));
+      steps.push(await calendarStep(P));
+      steps.push(['info', 'If ' + P.short + ' lives at Unity Living, tell Jason the discharge date.']);
+      state.running = false;
+      var mark = { ok: ['#166534', '\u2713'], warn: ['#b45309', '!'], info: ['#1d4ed8', 'i'] };
+      var look = steps.some(function (x) { return x[0] === 'warn'; });
+      lg.innerHTML = '<div style="background:' + (look ? '#fffbeb' : '#f0fdf4') + ';border:2px solid ' + (look ? '#d97706' : '#166534') + ';border-radius:8px;padding:10px"><b>' + (look ? esc(P.short) + ' is discharged. Some steps need a look (marked !).' : 'Done. ' + esc(P.short) + ' is fully discharged. Every step checked.') + '</b>' +
+        '<ol style="margin:8px 0 0 18px;padding:0">' + steps.map(function (x) { var m = mark[x[0]] || mark.info; return '<li style="margin:3px 0"><b style="color:' + m[0] + '">' + m[1] + '</b> ' + esc(x[1]) + '</li>'; }).join('') + '</ol></div>';
     };
   }
 
-  return { openDischarge: openDischarge, post: post, strip: strip, busy: function () { return !!state.running; } };
+  return { openDischarge: openDischarge, openPicker: openPicker, post: post, strip: strip, busy: function () { return !!state.running; } };
 })();
 

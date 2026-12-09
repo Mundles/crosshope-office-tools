@@ -81,6 +81,14 @@ var INS = (function () {
       '<div id="chot-ins-m" style="margin:10px 0;color:#555;font-size:14px">The VOB must be for this patient. Nothing is saved until you have checked the next screen.</div>' +
       '<button type="button" id="chot-ins-go" style="' + btnCss + '">Check and review</button>');
     $id('chot-ins-go').onclick = function () { check(P); };
+    // 0.5.0: the VOB paste is kept for this tab (per patient) until the change is saved.
+    var key = 'ins|' + P.ctx.clientId, b = $id('chot-ins');
+    DRAFT.attach(b, key);
+    var kx = DRAFT.extra(key);
+    if (DRAFT.restore(b, key, function (k) { return k === 'chot-ins-v'; }) || kx.saving) {
+      DRAFT.note(b, key, function () { first(P); }, kx.saving ? 'This insurance change was being saved when the box closed or the page changed. Look at the insurance list above first: it may be done already.' : null);
+      DRAFT.extra(key, { saving: false });
+    }
   }
 
   // "Check and review": the VOB must be for the person on this chart (samePerson, New patient's own compare).
@@ -140,7 +148,12 @@ var INS = (function () {
       $id('chot-insf-last').oninput = function () { lastTyped = true; };
       $id('chot-insf-eff').oninput = function () { if (!lastTyped) $id('chot-insf-last').value = dayBefore($id('chot-insf-eff').value); };
     }
-    if ($id('chot-ins-run')) $id('chot-ins-run').onclick = function () { run(P, v, c, old); };
+    // 0.5.0: her changes on this screen come back for the same VOB paste only.
+    var key = 'ins|' + P.ctx.clientId, sig = String(raw || '').replace(/\s+/g, ' ').trim(), kx = DRAFT.extra(key);
+    var mine = function (k) { return k.indexOf('chot-insf-') === 0 || k === 'name:chot-ins-old'; };
+    if (kx.sig === sig) { if (DRAFT.restore($id('chot-ins'), key, mine) && $id('chot-insf-last') && DRAFT.read(key).v['chot-insf-last']) lastTyped = true; }
+    else { DRAFT.forget(key, mine); DRAFT.extra(key, { sig: sig }); }
+    if ($id('chot-ins-run')) $id('chot-ins-run').onclick = function () { if (!practiceOn()) DRAFT.extra(key, { saving: true }); run(P, v, c, old); };
   }
 
   // ----- the run -----
@@ -189,6 +202,7 @@ var INS = (function () {
       else if (!hold.pressed) {
         // Before any LightningStep button was clicked: nothing was sent.
         state.running = false; mark(0, false, e && e.otherPerson ? 'stopped' : String((e && e.message) || e));
+        DRAFT.extra('ins|' + P.ctx.clientId, { saving: false }); // 0.5.0: nothing was sent, so the kept typing is still good
         done('<div style="' + RED + '">' + (e && e.otherPerson ? '<b>This VOB is for a different person.</b> LightningStep\'s own record of this patient does not agree with the name or the date of birth in the VOB.' : '<b>Stopped.</b> ' + esc(String((e && e.message) || e))) + ' Nothing was saved.</div>');
         return;
       } else { trouble = e; mark(0, false, 'not confirmed yet'); }
@@ -287,6 +301,7 @@ var INS = (function () {
     var msg = chatMessage('insurance', { name: P.name, dob: v.dob, insurance: c.name, contractId: c.id, member: f.member, group: f.group, eff: f.eff, verified: f.ver, old: old ? { name: old.name, ended: ended ? f.last : '' } : null });
     var lines = [esc(c.name) + ' is the Primary insurance, ' + (f.ver ? 'verified ' + esc(verUs) : 'NOT verified yet') + '.'];
     if (old) lines.push(ended ? esc(old.name) + ' ended on ' + esc(usDate(f.last)) + ' and is not active.' : esc(old.name) + ' stays on the chart as Secondary.');
+    DRAFT.clear('ins|' + P.ctx.clientId); // 0.5.0: saved and checked: nothing kept
     done('<div style="' + GREEN + '"><b>Done. The insurance is updated for ' + esc(P.name) + '.</b>' +
       '<ul style="margin:6px 0 6px 18px;padding:0">' + lines.map(function (x) { return '<li>' + x + '</li>'; }).join('') + '</ul>' + rule +
       (f.ver ? '' : '<div style="margin-top:4px">The insurance is not verified yet. When the VOB is done, click <b>Verify insurance</b> on the chart.</div>') +

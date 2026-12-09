@@ -1,5 +1,26 @@
 # Office Tools: changes
 
+## 0.5.0 (9 Dec 2026): Discharge a patient in the main row, and typing is kept
+
+Discharge a patient (red, main row, on every page)
+- Type the name, pick the patient from today's CrossHope census. On a chart, that chart's patient is offered first. "Pick a different patient" goes back.
+- Before anything is saved it stops when: the date is in the future or more than a month back; attendance is marked on any day after the date; any note or assessment is dated after the date (Staff Documentation, any staff, retired ones don't count). Those notes must be retired first (Connie: Entered in Error).
+- The discharge itself is unchanged: status Discharged, date, time, type, status code, reason, follow-up off, Save, then for a past date Approve change, the approval box ("update the affected items") and CONFIRM.
+- After the save, every step is checked and listed: the admissions list says Discharged with the date and type she picked; the admission's Activity History shows LightningStep finished its update job (counted before and after, so an older job can't count) and whether auto-charge was turned off; the census (off after the date, or today marked discharged for a same-day discharge); nothing left on the calendar after today (else "Tell Mendy"); Unity Living reminder. Green "fully discharged" only when every step checked out; amber with "!" on the step that needs a look.
+- A stop before Save leaves the button working again and keeps what she typed.
+
+Kept typing in every typing box (new `src/core/drafts.js`)
+- New patient, Insurance, Verify insurance, Emergency contact and Discharge keep what she types or pastes in this browser tab (12 hours), per patient. Closing the box, a reload or a LightningStep link doesn't lose it. It comes back with a yellow note and "Clear it and start over". New patient asks "Pick up where I left off" or "Start over".
+- If a save was running when the page changed, the box says so and to look before saving again.
+- Cleared when the save is done and checked. Kept when nothing was sent (a stop, practice mode).
+- Leaving the page asks first while a save runs or a box with kept typing is open.
+- Verify insurance and Emergency contact have "Back to the form" after a stop.
+- Nothing is sent to LightningStep by any of this, and nothing leaves the browser tab.
+
+Practice mode: the two Staff Documentation lists are on the read-only list.
+
+Practice test `tests/mock_discharge.py` (made-up people): picker, chart patient first, kept typing after close, leave-page question, the note stop, the attendance stop, practice mode, a late discharge (fields posted, approval path, every step), a same-day discharge (no review, census marked, a left appointment shown amber), kept typing in Emergency contact, Verify insurance (per chart), Insurance and New patient (after a reload).
+
 ## 0.4.2 (9 Dec 2026): Attendance reads LightningStep again before every Check in and Undo
 
 - **Check in** and **Undo** used what the list showed when it was opened. Now each click reads LightningStep first and

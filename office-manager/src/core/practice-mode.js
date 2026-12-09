@@ -22,7 +22,11 @@
     // 0.3.0, New patient's referral source (seen on /ice/create 6 Dec 2026): the page's own search of saved referral
     // sources, and the read that fills the referral boxes when one is picked. Both only read.
     /^\/cm\/searchcmperson(?:[?#]|$)/,
-    /^\/refsrc\/getrefsrc(?:[?#]|$)/
+    /^\/refsrc\/getrefsrc(?:[?#]|$)/,
+    // 0.5.0, Discharge: the Staff Documentation lists (notes and assessments dated after the discharge date for one
+    // client). Read live on Demo W. 9 Dec 2026: they only list documents.
+    /^\/dbstaffdoc\/getnotes(?:[?#]|$)/,
+    /^\/dbstaffdoc\/getassessments(?:[?#]|$)/
   ];
   // GET addresses that make a record just by being opened.
   //   /ice/create        makes a blank "Pre-Inquiry" row every time the page opens.

@@ -41,12 +41,13 @@
   bar.appendChild(mk('chot-np-btn', 'New patient', '#0f766e', function () { NP.openWizard(); }));
   bar.appendChild(mk('chot-today-btn', 'Today\'s list', '#9333ea', function () { TODAY.open(); }));
   bar.appendChild(mk('chot-att-btn', 'Attendance', '#15803d', function () { ATT.open(); }));
+  // 0.5.0: Discharge is in the main row on every page. On a chart it starts with that chart's patient.
+  bar.appendChild(mk('chot-dc-btn', 'Discharge a patient', '#b91c1c', function () { DCH.openPicker(); }));
   if (/\/(client\/index|inquiry\/show)\/\d+/.test(location.pathname)) {
     bar.appendChild(mk('chot-check-btn', 'Chart check', '#7c3aed', function () { CK.open(); }));
     bar.appendChild(mk('chot-ins-btn', 'Insurance', '#0e7490', function () { INS.open(); }));
     bar.appendChild(mk('chot-ver-btn', 'Verify insurance', '#0369a1', function () { VER.open(); }));
     bar.appendChild(mk('chot-ecn-btn', 'Emergency contact', '#c2410c', function () { ECN.open(); }));
-    bar.appendChild(mk('chot-dc-btn', 'Discharge', '#b91c1c', function () { DCH.openDischarge(); }));
   }
   bar.appendChild(mk('chot-roi-btn', 'ROI', '#4338ca', function () { openRoi(); }));
   bar.appendChild(mk('chot-letter-btn', 'New letter', '#1e3a8a', function () {
@@ -75,7 +76,7 @@
       ['Insurance', 'insurance', 'For a patient whose insurance changed. Open the chart, click Insurance and paste the newest VOB message. It adds the new insurance as Primary, ends the old one or keeps it as secondary, and gives you a message to paste in the VOB chat.'],
       ['Verify insurance', 'verify', 'When the VOB is done, marks an insurance Verified with the date, the rep and the call reference. Open the chart first.'],
       ['Emergency contact', 'contact', 'Adds an emergency contact to the chart: the name, the relationship and the phone. Open the chart first.'],
-      ['Discharge', 'discharge', 'Discharges a patient who has left. You pick why and when.'],
+      ['Discharge a patient', 'discharge', 'Discharges a patient who has left. Type the name and pick the patient (on a chart, that patient is picked for you). You pick why and when. It goes through every LightningStep step, then checks that the admission says Discharged, that the census dropped them and what is left on the calendar.'],
       ['ROI', 'roi', 'Starts a Release of Information for a patient. You fill in who it goes to and get it signed.'],
       ['New letter', 'newLetter', 'Opens a new letter on CrossHope letterhead in Word. If SharePoint shows "Something went wrong" the first time, close that tab and click New letter again.'],
       ['Practice mode', 'practice', 'Lets you try the buttons. They save nothing while it is on.']
@@ -110,6 +111,7 @@
     };
     pm.appendChild(pb);
     box.appendChild(pm);
+    var keep = document.createElement('div'); keep.style.cssText = 'margin-top:8px;color:#333;font-size:13px'; keep.textContent = 'What you type in a box is kept in this tab until it is saved. If you close a box or the page changes, open the same box again and your typing comes back.'; box.appendChild(keep);
     var hideTip = document.createElement('div'); hideTip.style.cssText = 'margin-top:8px;color:#333;font-size:13px'; hideTip.textContent = 'Buttons in the way? Click Hide at the left end of the bar. The small arrow at the bottom left brings them back.'; box.appendChild(hideTip);
     var ver = document.createElement('div'); ver.style.cssText = 'margin-top:8px;color:#777;font-size:12px'; ver.textContent = 'CrossHope Office Tools ' + VERSION + '. Stuck? Ask Mendy.'; box.appendChild(ver);
     document.body.appendChild(box);

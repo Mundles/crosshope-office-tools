@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         CrossHope Office Tools
 // @namespace    https://crosshopetreatment.com/office-tools
-// @version      0.4.2
+// @version      0.5.0
 // @description  CrossHope office helpers for LightningStep: New patient (PHP, IOP or Outpatient, from the Teams VOB), Chart check, Insurance (a changed insurance), Verify insurance, Emergency contact, Today's list, Attendance (check in), Discharge, ROI, New letter (CrossHope letterhead in Word) and Help.
 // @author       CrossHope
 // @match        https://chtc.lightningstep.com/*
@@ -28,7 +28,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.4.2';
+  var VERSION = '0.5.0';
   // Written into LightningStep notes so the record shows which tool made the entry.
   var TOOL = 'Office Tools';
 
@@ -88,7 +88,11 @@
     // 0.3.0, New patient's referral source (seen on /ice/create 6 Dec 2026): the page's own search of saved referral
     // sources, and the read that fills the referral boxes when one is picked. Both only read.
     /^\/cm\/searchcmperson(?:[?#]|$)/,
-    /^\/refsrc\/getrefsrc(?:[?#]|$)/
+    /^\/refsrc\/getrefsrc(?:[?#]|$)/,
+    // 0.5.0, Discharge: the Staff Documentation lists (notes and assessments dated after the discharge date for one
+    // client). Read live on Demo W. 9 Dec 2026: they only list documents.
+    /^\/dbstaffdoc\/getnotes(?:[?#]|$)/,
+    /^\/dbstaffdoc\/getassessments(?:[?#]|$)/
   ];
   // GET addresses that make a record just by being opened.
   //   /ice/create        makes a blank "Pre-Inquiry" row every time the page opens.
@@ -1109,12 +1113,13 @@ async function pdfText(bytes, inflate) {
   bar.appendChild(mk('chot-np-btn', 'New patient', '#0f766e', function () { NP.openWizard(); }));
   bar.appendChild(mk('chot-today-btn', 'Today\'s list', '#9333ea', function () { TODAY.open(); }));
   bar.appendChild(mk('chot-att-btn', 'Attendance', '#15803d', function () { ATT.open(); }));
+  // 0.5.0: Discharge is in the main row on every page. On a chart it starts with that chart's patient.
+  bar.appendChild(mk('chot-dc-btn', 'Discharge a patient', '#b91c1c', function () { DCH.openPicker(); }));
   if (/\/(client\/index|inquiry\/show)\/\d+/.test(location.pathname)) {
     bar.appendChild(mk('chot-check-btn', 'Chart check', '#7c3aed', function () { CK.open(); }));
     bar.appendChild(mk('chot-ins-btn', 'Insurance', '#0e7490', function () { INS.open(); }));
     bar.appendChild(mk('chot-ver-btn', 'Verify insurance', '#0369a1', function () { VER.open(); }));
     bar.appendChild(mk('chot-ecn-btn', 'Emergency contact', '#c2410c', function () { ECN.open(); }));
-    bar.appendChild(mk('chot-dc-btn', 'Discharge', '#b91c1c', function () { DCH.openDischarge(); }));
   }
   bar.appendChild(mk('chot-roi-btn', 'ROI', '#4338ca', function () { openRoi(); }));
   bar.appendChild(mk('chot-letter-btn', 'New letter', '#1e3a8a', function () {
@@ -1143,7 +1148,7 @@ async function pdfText(bytes, inflate) {
       ['Insurance', 'insurance', 'For a patient whose insurance changed. Open the chart, click Insurance and paste the newest VOB message. It adds the new insurance as Primary, ends the old one or keeps it as secondary, and gives you a message to paste in the VOB chat.'],
       ['Verify insurance', 'verify', 'When the VOB is done, marks an insurance Verified with the date, the rep and the call reference. Open the chart first.'],
       ['Emergency contact', 'contact', 'Adds an emergency contact to the chart: the name, the relationship and the phone. Open the chart first.'],
-      ['Discharge', 'discharge', 'Discharges a patient who has left. You pick why and when.'],
+      ['Discharge a patient', 'discharge', 'Discharges a patient who has left. Type the name and pick the patient (on a chart, that patient is picked for you). You pick why and when. It goes through every LightningStep step, then checks that the admission says Discharged, that the census dropped them and what is left on the calendar.'],
       ['ROI', 'roi', 'Starts a Release of Information for a patient. You fill in who it goes to and get it signed.'],
       ['New letter', 'newLetter', 'Opens a new letter on CrossHope letterhead in Word. If SharePoint shows "Something went wrong" the first time, close that tab and click New letter again.'],
       ['Practice mode', 'practice', 'Lets you try the buttons. They save nothing while it is on.']
@@ -1178,11 +1183,136 @@ async function pdfText(bytes, inflate) {
     };
     pm.appendChild(pb);
     box.appendChild(pm);
+    var keep = document.createElement('div'); keep.style.cssText = 'margin-top:8px;color:#333;font-size:13px'; keep.textContent = 'What you type in a box is kept in this tab until it is saved. If you close a box or the page changes, open the same box again and your typing comes back.'; box.appendChild(keep);
     var hideTip = document.createElement('div'); hideTip.style.cssText = 'margin-top:8px;color:#333;font-size:13px'; hideTip.textContent = 'Buttons in the way? Click Hide at the left end of the bar. The small arrow at the bottom left brings them back.'; box.appendChild(hideTip);
     var ver = document.createElement('div'); ver.style.cssText = 'margin-top:8px;color:#777;font-size:12px'; ver.textContent = 'CrossHope Office Tools ' + VERSION + '. Stuck? Ask Mendy.'; box.appendChild(ver);
     document.body.appendChild(box);
     document.getElementById('chot-help-x').onclick = function () { box.remove(); };
   }
+
+  // ---------- Drafts (0.5.0) ----------
+  // Mendy, 9 Dec 2026: "the same autosave or something, so that way notes or things don't get lost ... in all the
+  // appropriate spots in Tamara's buttons."
+  // What she types or pastes in a box (New patient, Insurance, Verify insurance, Emergency contact, Discharge) is
+  // kept for this browser tab in sessionStorage as she types. Closing the box, a page reload or a LightningStep link
+  // doesn't lose it: the next time she opens the same box (for the same patient), it comes back with a note and a
+  // "Clear it" button. Nothing here sends anything to LightningStep. Saving still happens only on her own click,
+  // because these boxes make records (a patient, an insurance, a discharge) that must be checked first.
+  // A draft is kept for 12 hours, only in this tab (closing the tab ends it), and is cleared when its save finishes.
+  // While a box with kept typing is open, or a save is running, leaving the page asks first.
+  var DRAFT = (function () {
+    var PFX = 'chot-draft|', TTL = 12 * 3600 * 1000, open = {};
+    function read(key) {
+      try { var o = JSON.parse(sessionStorage.getItem(PFX + key) || 'null'); if (o && o.v && Date.now() - (o.at || 0) < TTL) return o; } catch (e) {}
+      return null;
+    }
+    function write(key, o) { try { o.at = Date.now(); sessionStorage.setItem(PFX + key, JSON.stringify(o)); } catch (e) {} }
+    function clear(key) { try { sessionStorage.removeItem(PFX + key); } catch (e) {} }
+    // Fields are kept by id; radio buttons by their group name. Read-only fields, passwords and files are never kept.
+    function slot(el) {
+      if (!el || !/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName)) return '';
+      var t = String(el.type || '').toLowerCase();
+      if (t === 'file' || t === 'password' || t === 'hidden' || t === 'button' || t === 'submit' || el.readOnly || el.disabled) return '';
+      if (el.getAttribute('data-nodraft') !== null) return '';
+      if (t === 'radio') return el.name ? 'name:' + el.name : '';
+      return el.id || '';
+    }
+    function value(el) { var t = String(el.type || '').toLowerCase(); return t === 'checkbox' ? !!el.checked : el.value; }
+    function fire(el) { try { el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true })); } catch (e) {} }
+    // Starts keeping what she types in `root` (a box) under `key`. The key can change when the box shows another
+    // patient: the listener always uses the box's current key.
+    function attach(root, key) {
+      root.__chotDraftKey = key; open[key] = root;
+      if (root.__chotDraftOn) return;
+      root.__chotDraftOn = true;
+      var keep = function (e) {
+        var k = root.__chotDraftKey, el = e.target, s = slot(el);
+        // Her typing, a date or time picked, and a box the tool filled for her that tells the page it changed.
+        // (0.5.0 test: Chrome sends some date and time changes as script events, so script events count too.)
+        if (!k || !s) return;
+        var o = read(k) || { v: {}, x: {} };
+        if (String(el.type).toLowerCase() === 'radio') { if (!el.checked) return; o.v[s] = el.value; }
+        else o.v[s] = value(el);
+        write(k, o);
+      };
+      root.addEventListener('input', keep, true);
+      root.addEventListener('change', keep, true);
+    }
+    function detach(key) { delete open[key]; }
+    // Keeps every field in `root` as it is now (after a "Fill in" button set them without the page hearing it).
+    function snap(root) {
+      var k = root && root.__chotDraftKey; if (!k) return;
+      var o = read(k) || { v: {}, x: {} };
+      [].forEach.call(root.querySelectorAll('input,textarea,select'), function (el) {
+        var s = slot(el); if (!s) return;
+        if (String(el.type).toLowerCase() === 'radio') { if (el.checked) o.v[s] = el.value; return; }
+        o.v[s] = value(el);
+      });
+      write(k, o);
+    }
+    // Puts kept typing back into the fields of `root` that are there now. Returns how many fields came back.
+    // `only` (optional) is a test of the slot name, so a screen can take back only its own fields.
+    function restore(root, key, only) {
+      var o = read(key); if (!o) return 0;
+      var n = 0; root.__chotDraftFilling = true;
+      try {
+        Object.keys(o.v).forEach(function (s) {
+          if (only && !only(s)) return;
+          var v = o.v[s], els;
+          if (s.indexOf('name:') === 0) els = [].slice.call(root.querySelectorAll('input[type="radio"]')).filter(function (r) { return r.name === s.slice(5); });
+          else els = [document.getElementById(s)].filter(function (el) { return el && root.contains(el); });
+          els.forEach(function (el) {
+            if (slot(el) !== s) return;
+            var t = String(el.type || '').toLowerCase();
+            if (t === 'radio') { if (el.value === v && !el.checked) { el.checked = true; fire(el); n++; } }
+            else if (t === 'checkbox') { if (el.checked !== !!v) { el.checked = !!v; fire(el); n++; } }
+            else if (String(el.value) !== String(v == null ? '' : v)) {
+              if (el.tagName === 'SELECT' && ![].some.call(el.options, function (op) { return op.value === String(v); })) return; // that choice isn't offered now
+              el.value = v; fire(el); n++;
+            }
+          });
+        });
+      } finally { root.__chotDraftFilling = false; }
+      return n;
+    }
+    // Extra things a box keeps that aren't a field (New patient: the program screen, the prescreen read from the PDF).
+    function extra(key, add) {
+      var o = read(key) || { v: {}, x: {} };
+      if (add) { o.x = Object.assign(o.x || {}, add); write(key, o); }
+      return o.x || {};
+    }
+    // Drops kept fields whose slot passes `test` (a screen's fields that no longer fit).
+    function forget(key, test) { var o = read(key); if (!o) return; Object.keys(o.v).forEach(function (s) { if (test(s)) delete o.v[s]; }); write(key, o); }
+    // Is anything she typed kept under this key? (A field with text, a ticked box, a picked radio, or a kept prescreen.)
+    function has(key) {
+      var o = read(key); if (!o) return false;
+      return Object.keys(o.v).some(function (s) { var v = o.v[s]; return v === true || (typeof v === 'string' && v.trim() !== ''); }) || !!(o.x && o.x.pre);
+    }
+    function when(key) { var o = read(key); return o ? t12(new Date(o.at).toTimeString().slice(0, 5)) : ''; }
+    // The note at the top of a box when typing came back. onClear runs after the kept typing is dropped.
+    function note(root, key, onClear, text) {
+      var old = root.querySelector('.chot-draft-note'); if (old) old.remove();
+      var d = document.createElement('div');
+      d.className = 'chot-draft-note';
+      d.style.cssText = 'margin:8px 0;padding:8px 10px;border-radius:8px;background:#fef9c3;border:1px solid #ca8a04;color:#713f12;font-size:14px';
+      d.textContent = (text || 'What you typed here before came back (kept in this tab at ' + when(key) + '). Check it before you save.') + ' ';
+      var b = document.createElement('button'); b.type = 'button'; b.textContent = 'Clear it and start over';
+      b.style.cssText = 'margin-left:4px;padding:3px 10px;border-radius:6px;border:1px solid #713f12;background:#fff;cursor:pointer';
+      b.onclick = function () { clear(key); d.remove(); if (onClear) onClear(); };
+      d.appendChild(b);
+      var head = root.firstElementChild;
+      if (head && head.nextSibling) root.insertBefore(d, head.nextSibling); else root.appendChild(d);
+      return d;
+    }
+    // Leaving the page asks first while a save is running or a box with kept typing is open.
+    window.addEventListener('beforeunload', function (e) {
+      var busy = false;
+      try { busy = (typeof NP !== 'undefined' && NP.busy()) || (typeof DCH !== 'undefined' && DCH.busy()) || (typeof INS !== 'undefined' && INS.busy()) || (typeof VER !== 'undefined' && VER.busy()) || (typeof ECN !== 'undefined' && ECN.busy()) || (typeof ATT !== 'undefined' && ATT.busy()); } catch (x) {}
+      var typing = Object.keys(open).some(function (k) { var r = open[k]; return r && document.body.contains(r) && r.__chotDraftKey === k && has(k); });
+      if (busy || typing) { e.preventDefault(); e.returnValue = ''; }
+    });
+    return { attach: attach, detach: detach, snap: snap, restore: restore, extra: extra, forget: forget, has: has, clear: clear, read: read, note: note, when: when };
+  })();
 
   // The Copy button under a "Message for the VOB chat" box (New patient and Insurance, 0.2.0): puts the box's
   // text on her clipboard. When the browser won't allow that, the text is selected so Ctrl+C copies it.
@@ -1375,6 +1505,7 @@ var NP = (function () {
     var b = $id('chot-np');
     if (!b) {
       b = document.createElement('div'); b.id = 'chot-np';
+      DRAFT.attach(b, 'np'); // 0.5.0: what she pastes and types is kept for this tab until the save finishes
       b.style.cssText = 'position:fixed;top:40px;left:50%;transform:translateX(-50%);z-index:2147483647;background:#fff;border:3px solid #0f766e;border-radius:12px;padding:16px;width:min(720px,96vw);max-height:88vh;overflow:auto;font:15px system-ui,"Segoe UI",sans-serif;color:#111;box-shadow:0 8px 30px rgba(0,0,0,.3)';
       document.body.appendChild(b);
     }
@@ -1395,12 +1526,27 @@ var NP = (function () {
       '<button type="button" id="chot-np-pick-php" style="' + btnCss + ';flex:1;padding:16px;font-size:17px">PHP or IOP</button>' +
       '<button type="button" id="chot-np-pick-op" style="' + btnCss + ';flex:1;padding:16px;font-size:17px;background:#155e75">Outpatient</button></div>' +
       '<div style="margin:10px 0 0;color:#555;font-size:14px">PHP or IOP: have the VOB message and the prescreen PDF ready. Outpatient: the VOB message only. Outpatient has no prescreen.</div>');
-    $id('chot-np-pick-php').onclick = function () { paste('PHPIOP'); };
-    $id('chot-np-pick-op').onclick = function () { paste('OP'); };
+    // A program button starts a new one: anything kept from before is dropped.
+    $id('chot-np-pick-php').onclick = function () { DRAFT.clear('np'); paste('PHPIOP'); };
+    $id('chot-np-pick-op').onclick = function () { DRAFT.clear('np'); paste('OP'); };
+    // 0.5.0: an unfinished New patient in this tab (box closed, page changed or reloaded): offer to pick it up.
+    if (DRAFT.has('np')) {
+      var x0 = DRAFT.extra('np');
+      var d0 = document.createElement('div');
+      d0.id = 'chot-np-resume';
+      d0.style.cssText = 'margin:10px 0 0;padding:10px;border-radius:8px;background:#fef9c3;border:1px solid #ca8a04;color:#713f12;font-size:14px';
+      d0.innerHTML = '<b>You have an unfinished New patient</b> (' + (x0.mode === 'OP' ? 'Outpatient' : 'PHP or IOP') + ', kept in this tab at ' + esc(DRAFT.when('np')) + ').' +
+        (x0.saving ? ' <b>It was being saved when the box closed or the page changed.</b> Search LightningStep for this person before you pick it up: it may be saved already.' : '') +
+        '<div style="margin-top:8px"><button type="button" id="chot-np-resume-go" style="' + btnCss + '">Pick up where I left off</button> <button type="button" id="chot-np-resume-new" style="padding:9px 14px;border-radius:8px;border:1px solid #999;background:#fff;cursor:pointer">Start over</button></div>';
+      $id('chot-np').appendChild(d0);
+      $id('chot-np-resume-go').onclick = function () { paste(x0.mode === 'OP' ? 'OP' : 'PHPIOP', true); };
+      $id('chot-np-resume-new').onclick = function () { DRAFT.clear('np'); openWizard(); };
+    }
   }
   // The paste screen. mode 'PHPIOP' is the screen 0.1 opened with. mode 'OP' is Outpatient: one box, no prescreen.
-  function paste(mode) {
+  function paste(mode, resume) {
     state = { vob: null, pre: null, running: false, mode: mode };
+    if (!resume) DRAFT.extra('np', { mode: mode, saving: false });
     if (mode === 'OP') {
       box('<p style="margin:8px 0">1. Paste the newest VOB message from the VOB chat in Teams. ' + vobChatLink() + '</p>' +
         '<textarea id="chot-np-v" rows="6" style="width:100%;box-sizing:border-box;border:2px solid #99f6e4;border-radius:8px;padding:8px" placeholder="Paste the VOB here (Ctrl+V)"></textarea>' +
@@ -1411,6 +1557,7 @@ var NP = (function () {
       $id('chot-np-go').onclick = function () { review(false); };
       $id('chot-np-novob').onclick = function () { review(true); };
       $id('chot-np-home').onclick = openWizard;
+      if (resume) pickUp(resume === 'back');
       return;
     }
     box('<p style="margin:8px 0">1. In Teams, open the VOB reply in <b>Crosshope VOB-Insurance-Billing</b>, select the whole message, copy it, and paste it here. ' + vobChatLink() + '</p>' +
@@ -1427,6 +1574,33 @@ var NP = (function () {
     drop.ondrop = function (e) { e.preventDefault(); drop.style.background = ''; if (e.dataTransfer.files[0]) readPdf(e.dataTransfer.files[0]); };
     file.onchange = function () { if (file.files[0]) readPdf(file.files[0]); };
     $id('chot-np-go').onclick = function () { review(false); };
+    if (resume) pickUp(resume === 'back');
+  }
+  // 0.5.0: puts back what was kept: the VOB paste, the prescreen (read from the PDF before, or pasted), the screen.
+  function pickUp(quiet) {
+    var b = $id('chot-np'), x = DRAFT.extra('np');
+    DRAFT.extra('np', { saving: false });
+    DRAFT.restore(b, 'np', function (k) { return k === 'chot-np-v'; });
+    var drop = $id('chot-np-d');
+    if (drop && x.pre) {
+      state.pre = x.pre;
+      drop.textContent = 'Prescreen kept from before: ' + (x.pre.name || '(no name)') + ', screened by ' + (x.pre.screenedBy || '?') + '. Drop the PDF again only if this is the wrong one.';
+      drop.style.borderStyle = 'solid';
+    } else if (drop && (DRAFT.read('np') || { v: {} }).v['chot-np-t']) {
+      pdfFallback();
+      DRAFT.restore(b, 'np', function (k) { return k === 'chot-np-t'; });
+      state.pre = parsePrescreen(textToLines($id('chot-np-t').value));
+    }
+    if (quiet) return; // Back from the review screen: the paste is simply still there
+    var n = document.createElement('div');
+    n.style.cssText = 'margin:8px 0;padding:8px 10px;border-radius:8px;background:#fef9c3;border:1px solid #ca8a04;color:#713f12;font-size:14px';
+    n.textContent = 'Your unfinished New patient came back. Check it, then click Check and review. Your changes on the next screen come back too.';
+    var go = $id('chot-np-go'); if (go) go.parentNode.insertBefore(n, go);
+  }
+  function pdfFallback() {
+    var drop = $id('chot-np-d'); if (!drop) return;
+    drop.innerHTML = 'Couldn\'t read that file as a prescreen. Open the PDF in Chrome, press Ctrl+A then Ctrl+C, and paste it here instead:<textarea id="chot-np-t" rows="3" style="width:100%;margin-top:8px"></textarea>';
+    $id('chot-np-t').oninput = function () { state.pre = parsePrescreen(textToLines($id('chot-np-t').value)); };
   }
   async function readPdf(f) {
     var drop = $id('chot-np-d');
@@ -1439,10 +1613,11 @@ var NP = (function () {
       if (!state.pre.name && !state.pre.screenedBy) throw new Error('not a prescreen');
       drop.textContent = 'Prescreen read: ' + (state.pre.name || '(no name)') + ', screened by ' + (state.pre.screenedBy || '?') + '.';
       drop.style.borderStyle = 'solid';
+      DRAFT.extra('np', { pre: state.pre }); // 0.5.0: kept for this tab, so a closed box doesn't need the PDF again
     } catch (e) {
       state.pre = null;
-      drop.innerHTML = 'Couldn\'t read that file as a prescreen. Open the PDF in Chrome, press Ctrl+A then Ctrl+C, and paste it here instead:<textarea id="chot-np-t" rows="3" style="width:100%;margin-top:8px"></textarea>';
-      $id('chot-np-t').oninput = function () { state.pre = parsePrescreen(textToLines($id('chot-np-t').value)); };
+      DRAFT.extra('np', { pre: null });
+      pdfFallback();
     }
   }
 
@@ -1466,6 +1641,7 @@ var NP = (function () {
     var op = state.mode === 'OP';
     blank = op && blank === true;
     var v = parseVob(blank ? '' : $id('chot-np-v').value);
+    state.vobText = blank ? '' : $id('chot-np-v').value; // 0.5.0: which paste this review screen is for (DRAFT)
     var m = $id('chot-np-m');
     if (!blank && (!v.name || !v.dob)) { m.innerHTML = '<span style="color:#b91c1c">The VOB paste needs at least NAME and DOB lines. Copy the whole VOB ' + (op ? 'message from Teams. If there is no VOB yet, click "I have no VOB message yet".' : 'reply from Teams.') + '</span>'; return; }
     // Outpatient has no prescreen: nothing is taken from one, even if one was read before she picked Outpatient.
@@ -1553,8 +1729,16 @@ var NP = (function () {
       '<div id="chot-np-m" style="margin:10px 0;font-size:14px"></div>' +
       '<button type="button" id="chot-np-back" style="padding:9px 14px;border-radius:8px;border:1px solid #999;background:#fff;cursor:pointer">Back</button> ' +
       (stop ? '' : '<button type="button" id="chot-np-run" style="' + btnCss + '">' + (practiceOn() ? 'Practice run (saves nothing)' : 'Save to LightningStep') + '</button>'));
-    $id('chot-np-back').onclick = function () { paste(state.mode); };
+    $id('chot-np-back').onclick = function () { paste(state.mode, 'back'); };
     wireReferral();
+    // 0.5.0: her changes on this screen are kept. They come back here only for the same VOB paste: a different
+    // paste drops them, so one person's changes never land on another person.
+    var sig = (blank ? 'blank|' : '') + String(state.vobText || '').replace(/\s+/g, ' ').trim();
+    var kx = DRAFT.extra('np');
+    if (kx.sig === sig) {
+      if (kx.ref && !state.ref) { state.ref = kx.ref; wireReferral(); }
+      DRAFT.restore($id('chot-np'), 'np', function (k) { return k.indexOf('chot-npf-') === 0; });
+    } else { DRAFT.forget('np', function (k) { return k.indexOf('chot-npf-') === 0; }); DRAFT.extra('np', { sig: sig, ref: null }); }
     if ($id('chot-np-run')) $id('chot-np-run').onclick = async function () {
       if (state.running || state.checking) return;
       // No VOB: the name is typed on this screen, so the look for an existing record happens now, and again
@@ -1571,6 +1755,7 @@ var NP = (function () {
         }
       }
       if (dups.length && !($id('chot-np-dupok') && $id('chot-np-dupok').checked)) { $id('chot-np-m').innerHTML = '<span style="color:#b91c1c">Tick the box in the red section first, or close this and open the existing record.</span>'; return; }
+      if (!practiceOn()) DRAFT.extra('np', { saving: true }); // 0.5.0: if the page goes now, she is told to look before picking it up
       run();
     };
   }
@@ -1600,7 +1785,7 @@ var NP = (function () {
     var showPick = function () {
       if (!state.ref) { pick.innerHTML = ''; return; }
       pick.innerHTML = '<span style="background:#f0fdfa;border:1px solid #0f766e;border-radius:6px;padding:3px 8px">Picked: <b>' + esc(state.ref.label) + '</b></span> <button type="button" id="chot-npf-rsclear" style="' + linkCss + ';font-size:13px">Remove</button>';
-      $id('chot-npf-rsclear').onclick = function () { state.ref = null; showPick(); };
+      $id('chot-npf-rsclear').onclick = function () { state.ref = null; DRAFT.extra('np', { ref: null }); showPick(); };
     };
     var find = async function () {
       var text = q.value.trim();
@@ -1613,7 +1798,7 @@ var NP = (function () {
       var picks = items.slice(0, 15).map(refPick);
       list.innerHTML = (items.length > 15 ? '<div style="color:#555">The first 15 of ' + items.length + '. Type more to narrow it.</div>' : '') +
         picks.map(function (x, n) { return '<button type="button" data-n="' + n + '" style="display:block;width:100%;text-align:left;margin:2px 0;padding:4px 8px;border:1px solid #cbd5e1;border-radius:6px;background:#fff;cursor:pointer">' + esc(x.label) + '</button>'; }).join('');
-      [].forEach.call(list.querySelectorAll('button[data-n]'), function (b) { b.onclick = function () { state.ref = picks[+b.getAttribute('data-n')]; list.innerHTML = ''; showPick(); }; });
+      [].forEach.call(list.querySelectorAll('button[data-n]'), function (b) { b.onclick = function () { state.ref = picks[+b.getAttribute('data-n')]; DRAFT.extra('np', { ref: state.ref }); list.innerHTML = ''; showPick(); }; });
     };
     go.onclick = find;
     q.onkeydown = function (e) { if (e.key === 'Enter') { e.preventDefault(); find(); } };
@@ -1968,12 +2153,14 @@ var NP = (function () {
       mark(i, okName, okName ? 'chart opens' : 'check the chart');
       state.running = false;
       sessionStorage.setItem('chot-np-last', JSON.stringify(made));
+      DRAFT.clear('np'); // 0.5.0: done: nothing kept
       $id('chot-np-m').innerHTML = summary(f, D, items, made, false);
       wireCopy($id('chot-np-copy'), $id('chot-np-msg'));
     } catch (e) {
       state.running = false;
       try { if (fr) fr.remove(); } catch (x) {}
       var list = Object.keys(made).map(function (k11) { return k11 + ' ' + made[k11]; }).join(', ');
+      if (!list) DRAFT.extra('np', { saving: false }); // 0.5.0: nothing was made, so the kept typing is still good to use
       if (e && e.practice && !list) {
         // Practice mode: nothing was saved. Show what a real run does next.
         for (var q = i; q < steps.length; q++) { var li = $id('chot-np-s' + q); if (li) { li.style.color = '#b45309'; li.querySelector('span').textContent = q === i ? '(practice: not saved)' : '(practice: not run)'; } }
@@ -2072,7 +2259,8 @@ var DCH = (function () {
   // the approval box opens for her own discharge. If LightningStep sends the change to someone else to approve
   // instead, the approval box does not open here. The panel then looks at the admissions list before it says
   // anything, and ends on "LightningStep didn't confirm the discharge".
-  async function approveFlow(w, reason, log, editPath) {
+  async function approveFlow(w, reason, log, editPath, seen) {
+    seen = seen || {};
     // Everything is looked up afresh in the frame's CURRENT page, every time. A document or a jQuery kept from
     // before the frame moved on is stale: it is never read, and nothing in it is trusted. None of these throws.
     var gone = function () { return leftPage(w, editPath); };
@@ -2098,7 +2286,7 @@ var DCH = (function () {
     if (!yes.checked) { var lab = one('label[for="approvalYes"]'); if (lab) lab.click(); if (!yes.checked) { yes.checked = true; jq(yes).trigger('change'); } }
     if (!yes.checked) throw new Error('Couldn\'t tick "update the affected items".');
     jq('#approvalReason').val(reason).trigger('input').trigger('change');
-    press(okBtn, 'Discharge: confirm the approval box');
+    press(okBtn, 'Discharge: confirm the approval box'); seen.approval = true;
     // SweetAlert: type CONFIRM
     for (var k3 = 0; k3 < 30; k3++) {
       await sleep(400);
@@ -2121,9 +2309,10 @@ var DCH = (function () {
   // TODO(live): on an inquiry page this takes the FIRST /client/index/<number> link in the page as this person's
   // chart. Check that the inquiry page of a not-admitted person has no such link to anyone else (a recent
   // patients menu, a duplicate list). Chart check does not use this: it matches the census row by inquiry id.
-  async function patient() {
-    var cid = (location.pathname.match(/\/client\/index\/(\d+)/) || [])[1];
-    var inq = (location.pathname.match(/\/inquiry\/show\/(\d+)/) || [])[1];
+  // 0.5.0: `pick` is the patient picked in "Discharge a patient" ({ cid, inq }); without it, the open chart.
+  async function patient(pick) {
+    var cid = pick && pick.cid ? String(pick.cid) : (location.pathname.match(/\/client\/index\/(\d+)/) || [])[1];
+    var inq = pick && pick.cid ? (pick.inq ? String(pick.inq) : '') : (location.pathname.match(/\/inquiry\/show\/(\d+)/) || [])[1];
     if (!cid && inq) { var ih = await (await chotFetch('/inquiry/show/' + inq, { credentials: 'same-origin' })).text(); cid = (ih.match(/\/client\/index\/(\d+)/) || [])[1]; }
     if (!cid) throw new Error('Open the patient\'s chart first.');
     var cen = await post('/home/census', { draw: 1, start: 0, length: 2000, 'programfilter[]': 0 });
@@ -2141,6 +2330,156 @@ var DCH = (function () {
     return { cid: cid, inq: inq, adm: String(cur.id), program: strip(row.pgmname), payer: strip(row.payor), name: (first + ' ' + last).trim(), short: first + ' ' + last.slice(0, 1).toUpperCase() + '.', since: row.datepgmadmission || '', admDate: String(cur.datetimeadmission || '') };
   }
 
+  // 0.5.0: after the discharge, is the patient off the census? A discharge for an earlier day drops the days after
+  // it, so today's census should no longer list them. A discharge for today keeps today as their last census day.
+  async function censusStep(P, dd) {
+    var today = CT().date, tries = 5;
+    for (var n = 0; n < tries; n++) {
+      if (n) await sleep(3000);
+      try {
+        var cen = await post('/home/census', { draw: 1, start: 0, length: 2000, 'programfilter[]': 0 });
+        var mine = (cen.data || []).filter(function (r) { return String(r.client_id) === String(P.cid) && /Cross Hope/i.test(strip(r.location)); });
+        // Same-day discharge: today stays as the last census day, marked discharged (isdc 1).
+        if (dd >= today) { if (!mine.length || mine.some(function (r) { return String(r.isdc) === '1'; })) return ['ok', 'Census: today (' + mdy(today) + ') is their last day, marked discharged.']; continue; }
+        if (!mine.length) return ['ok', 'Census: off the census after ' + mdy(dd) + '.'];
+      } catch (e) { if (n === tries - 1) return ['warn', 'Census: couldn\'t read it. Look at the census to make sure they are off it.']; }
+    }
+    return ['warn', dd >= today ? 'Census: today\'s census doesn\'t show them as discharged yet. Look again in a few minutes, then tell Mendy.' : 'Census: still on today\'s census. Tell Mendy.'];
+  }
+  // 0.5.0: the admission's own history (Activity History). After a discharge with the review step, LightningStep runs
+  // a job that drops the census days after the date, takes them off future group events and turns auto-charge off
+  // (seen live 26 Oct and 17 Nov 2026: "Starting/Finished job for admission changes", "Is Auto Charge updated from:
+  // 1 to: 0"). Only counts are read here, before and after the save, so an older job on the same admission can't count.
+  async function history(adm) {
+    try {
+      var r = await chotFetch('/activity/datatable/admissions/' + encodeURIComponent(adm), { credentials: 'same-origin', headers: { 'X-Requested-With': 'XMLHttpRequest', 'Accept': 'application/json' } });
+      if (!r.ok) return null;
+      var t = await r.text(), c = function (re) { return (t.match(re) || []).length; };
+      return { finished: c(/Finished job for admission changes/gi), started: c(/Starting job for admission changes/gi), autocharge: c(/Is Auto Charge updated from:?\s*1 to:?\s*0/gi) };
+    } catch (e) { return null; }
+  }
+  async function jobStep(P, before, approval) {
+    if (!before) return ['info', 'Activity History: couldn\'t be read before the save, so the update job wasn\'t checked. Look at the admission\'s Activity History.'];
+    var h = null;
+    for (var n = 0; n < (approval ? 8 : 1); n++) { // a discharge for today has no job to wait for
+      if (n) await sleep(3000);
+      h = await history(P.adm);
+      if (h && h.finished > before.finished) break;
+    }
+    var off = h && h.autocharge > before.autocharge ? ' Auto-charge was turned off.' : '';
+    if (h && h.finished > before.finished) return ['ok', 'Activity History: LightningStep finished its update job (census days, charges, group events).' + off];
+    if (!approval) return ['info', 'Activity History: no update job was needed (a discharge for today has no later days to drop).' + off];
+    if (h && h.started > before.started) return ['warn', 'Activity History: LightningStep started its update job but it hasn\'t finished yet. Look again in a few minutes. If it never finishes, tell Mendy.'];
+    return ['warn', 'Activity History: the update job for the change doesn\'t show yet. Look at the admission\'s Activity History in a few minutes. If it isn\'t there, tell Mendy.'];
+  }
+  // 0.5.0: what the admissions list now says for this admission: the date and the type she picked.
+  var TYPES = { '1': 'Successful', '2': 'Other Than Successful', '3': 'Against Staff Advice', '4': 'At Staff Request', '5': 'Transfer to Different Level of Care' };
+  function rowStep(row, dd, why) {
+    var dt = strip(row && row.datedischargetransfer), ty = strip(row && row.dctype), want = DC[why].type;
+    var dateOk = dt.indexOf(dd) > -1 || dt.indexOf(mdy(dd)) > -1;
+    var typeOk = ty === want || ty.toLowerCase() === String(TYPES[want] || '').toLowerCase();
+    if (dateOk && typeOk) return ['ok', 'Admissions list: discharge date ' + mdy(dd) + ', type ' + TYPES[want] + '.'];
+    return ['warn', 'Admissions list shows ' + (dt ? 'date "' + dt + '"' : 'no date') + ' and ' + (ty ? 'type "' + ty + '"' : 'no type') + '. She picked ' + mdy(dd) + ', ' + TYPES[want] + '. Open the admission and check it. If it\'s wrong, tell Mendy.'];
+  }
+  // 0.5.0: notes and assessments dated after the discharge date (Staff Documentation, any staff). They must be
+  // retired first (Connie: Entered in Error), or the date is wrong. Retired ones don't come back from this list.
+  async function docsAfter(P, dd) {
+    var from = new Date(dd + 'T12:00:00'); from = new Date(from.getTime() + 864e5).toISOString().slice(0, 10);
+    var today = CT().date, out = [];
+    if (from > today) return out;
+    var q = { datestart: from, dateend: today, location_id: 0, staff_id: 0, client_id: P.cid, signed: '', episode_type: '', draw: 1, start: 0, length: 500 };
+    var a = await post('/dbstaffdoc/getnotes', q), b = await post('/dbstaffdoc/getassessments', q);
+    if (!a || !Array.isArray(a.data) || !b || !Array.isArray(b.data)) throw new Error('The documents list couldn\'t be read.');
+    a.data.concat(b.data).forEach(function (r) {
+      if (String(r.client_id || P.cid) !== String(P.cid)) return;
+      out.push(strip(r.notename || r.assessname || 'A document') + ' (' + strip(r.datedoc) + (strip(r.dss) === 'No' ? ', not signed' : '') + (r.staffname ? ', ' + strip(r.staffname) : '') + ')');
+    });
+    return out;
+  }
+  // 0.5.0: what is still on the calendar for them after today (read only). Group sessions and one-to-one visits
+  // are counted apart. Rows that are cancelled, no-shows, deleted or completed don't count.
+  async function calendarStep(P) {
+    var now = CT(), nowIso = now.date + 'T' + now.time, groups = 0, visits = 0, other = 0, rows = [], total = 0, ok = false;
+    try {
+      for (var page = 1; page <= 5; page++) {
+        var res = await chotFetch('/api/v1/inquiries/' + encodeURIComponent(P.inq) + '/appointments?timeframe=upcoming&page=' + page + '&per_page=10', { credentials: 'same-origin', headers: { 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' } });
+        if (!res.ok) break;
+        var j = await res.json(); if (!j || !Array.isArray(j.data)) break;
+        ok = true; rows = rows.concat(j.data); total = j.meta ? Number(j.meta.total) || 0 : 0;
+        if (!j.data.length || rows.length >= total) break;
+      }
+    } catch (e) {}
+    if (!ok) return ['warn', 'Calendar: couldn\'t read it. Look at their appointments.'];
+    var gone = /^(deleted|noshow|client_cancelled|office_cancelled|completed)$/;
+    rows.forEach(function (a) {
+      if (!a || gone.test(String(a.status || '').trim().toLowerCase())) return;
+      var d = String(a.start_date || '').slice(0, 10), t = String(a.start_time || '').match(/^(\d{1,2}):(\d{2})/);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) return;
+      var when = d + 'T' + (t ? ('0' + t[1]).slice(-2) + ':' + t[2] : '23:59');
+      if (when <= nowIso) return;
+      var type = String(a.type || '').trim().toLowerCase();
+      if (type === 'group') groups++; else if (type === 'appointment') visits++; else other++;
+    });
+    var more = total > rows.length ? ' (the list has more rows than were read)' : '';
+    if (!groups && !visits && !other) return ['ok', 'Calendar: nothing left on it after today' + more + '.'];
+    var parts = [];
+    if (visits) parts.push(visits + ' appointment' + (visits > 1 ? 's' : ''));
+    if (groups) parts.push(groups + ' group session' + (groups > 1 ? 's' : ''));
+    if (other) parts.push(other + ' other calendar entr' + (other > 1 ? 'ies' : 'y'));
+    return ['warn', 'Calendar: ' + parts.join(' and ') + ' still on the calendar after today' + more + '. Tell Mendy so they come off.'];
+  }
+
+  // 0.5.0: "Discharge a patient" in the main row. Type the name and pick the patient from today's CrossHope census
+  // (PHP, IOP and Outpatient), then the same discharge as before. On a chart, that chart's patient is picked first.
+  var fromPicker = false;
+  function backLink() { return fromPicker ? '<div style="margin-top:12px"><button type="button" id="chot-dc-back" style="background:none;border:0;padding:0;color:#b91c1c;text-decoration:underline;cursor:pointer;font-size:14px">Pick a different patient</button></div>' : ''; }
+  function wireBack() { var b = $id('chot-dc-back'); if (b) b.onclick = function () { if (!state.running) openPicker(true); }; }
+  async function openPicker(again) {
+    if (state.running) { alert('Still working. Please wait until it finishes.'); return; }
+    fromPicker = true;
+    box('Discharge a patient', '<div style="margin:8px 0 6px;color:#333;font-size:14px">Type the patient\'s name, then click the right patient. The next screen asks why and when they left. Nothing is saved until you check it and click Check and discharge.</div>' +
+      '<input id="chot-dc-q" placeholder="Patient name" autocomplete="off" data-nodraft style="width:100%;box-sizing:border-box;font-size:17px;padding:10px;border:2px solid #999;border-radius:8px">' +
+      '<div id="chot-dc-pm" style="margin:8px 0;color:#555;font-size:14px">Loading the census...</div><div id="chot-dc-pr"></div>', '#b91c1c');
+    var rows = [];
+    try {
+      var j = await post('/home/census', { draw: 1, start: 0, length: 2000, 'programfilter[]': 0 });
+      var seen = {};
+      rows = (j.data || []).filter(function (r) { return /Cross Hope/i.test(strip(r.location)); }).map(function (r) {
+        var a = String(r.name || '').match(/<a\b[^>]*>([\s\S]*?)<\/a>/i), nm = String(r.lnamefname || '').split('|');
+        var full = a ? strip(a[1]) : (tc(strip(nm[1] || '')) + ' ' + tc(strip(nm[0] || ''))).trim();
+        return { cid: String(r.client_id || ''), inq: String(r.inquiry_id || ''), n: full, m: strip(r.mrn), p: strip(r.pgmname) };
+      }).filter(function (r) { if (!r.cid || seen[r.cid]) return false; seen[r.cid] = 1; return true; });
+    } catch (e) { var pm0 = $id('chot-dc-pm'); if (pm0) pm0.innerHTML = '<span style="color:#b91c1c">Couldn\'t load the census. Make sure you are signed in to LightningStep.</span>'; return; }
+    var q = $id('chot-dc-q'), pm = $id('chot-dc-pm'), pr = $id('chot-dc-pr');
+    if (!q) return; // closed meanwhile
+    var row = function (r) {
+      var d = document.createElement('div');
+      d.style.cssText = 'padding:10px;border:2px solid #ccc;border-radius:8px;margin:5px 0;cursor:pointer';
+      d.innerHTML = '<b></b> <span style="color:#555"></span>';
+      d.querySelector('b').textContent = r.n;
+      d.querySelector('span').textContent = (r.m ? 'MRN ' + r.m + ' \u00b7 ' : '') + r.p;
+      d.onclick = function () { openDischarge({ cid: r.cid, inq: r.inq }); };
+      return d;
+    };
+    var draw = function () {
+      pr.innerHTML = '';
+      var w = q.value.toLowerCase().replace(/,/g, ' ').trim().split(/\s+/).filter(Boolean);
+      if (!w.length || w.join('').length < 2) { pm.textContent = 'Type at least two letters of the name.'; return; }
+      var list = rows.filter(function (r) { var s2 = (r.n + ' ' + r.m).toLowerCase(); return w.every(function (x) { return s2.indexOf(x) > -1; }); }).slice(0, 15);
+      var close = false;
+      if (!list.length) { close = true; list = rows.filter(function (r) { var s2 = r.n.toLowerCase(); return w.some(function (x) { return x.length >= 3 && (s2.indexOf(x) > -1 || (x.length >= 4 && s2.indexOf(x.slice(0, 4)) > -1)); }); }).slice(0, 10); }
+      list.forEach(function (r) { pr.appendChild(row(r)); });
+      pm.textContent = !list.length ? 'No one on today\'s CrossHope census matches. Only admitted patients can be discharged.' : close ? 'No exact match. Did you mean one of these? Click the right patient.' : 'Click the right patient.';
+    };
+    q.oninput = draw;
+    // On a chart: that patient first.
+    var here = (location.pathname.match(/\/client\/index\/(\d+)/) || [])[1], hereInq = (location.pathname.match(/\/inquiry\/show\/(\d+)/) || [])[1];
+    var cur = rows.filter(function (r) { return (here && r.cid === here) || (hereInq && r.inq === hereInq); })[0];
+    if (cur && !again) { pm.textContent = 'This chart\'s patient. Click to go on, or type another name.'; pr.appendChild(row(cur)); }
+    else pm.textContent = rows.length ? 'Type at least two letters of the name.' : 'No one is on today\'s CrossHope census.';
+    q.focus();
+  }
+
   // ---------------- Discharge ----------------
   var DC = {
     done: { label: 'Completed the program', type: '1', code: '01' },
@@ -2149,10 +2488,11 @@ var DCH = (function () {
     hosp: { label: 'Went to a medical hospital', type: '5', code: '02' },
     psych: { label: 'Went to a psychiatric hospital', type: '5', code: '65' }
   };
-  async function openDischarge() {
+  async function openDischarge(pick) {
+    if (state.running) { alert('Still working. Please wait until it finishes.'); return; }
     var P;
-    box('Discharge', '<p>Loading...</p>');
-    try { P = await patient(); } catch (e) { box('Discharge', '<p style="color:#b91c1c">' + esc(e.message) + '</p>'); return; }
+    box('Discharge', '<p>Loading...</p>', '#b91c1c');
+    try { P = await patient(pick); } catch (e) { box('Discharge', '<p style="color:#b91c1c">' + esc(e.message) + '</p>' + backLink(), '#b91c1c'); wireBack(); return; }
     var now = CT();
     // 0.3.0: the payer shown is the chart's own active Primary. The census row's payer can lag behind an insurance
     // change made the same day (seen live 6 Dec 2026: the box said Medicaid Arkansas after BCBS became Primary).
@@ -2163,7 +2503,17 @@ var DCH = (function () {
       '<p style="margin:10px 0 4px"><b>When did they leave?</b> <input id="chot-dc-d" type="date" value="' + now.date + '"> <input id="chot-dc-t" type="time" value="' + now.time + '"></p>' +
       '<div style="font-size:13px;color:#555">"Last night" means 8:00 PM, "this morning" 9:00 AM. Use the last day they were here.</div>' +
       '<p style="margin:10px 0 4px"><b>What happened</b> (one line, it goes in the discharge reason)</p><input id="chot-dc-r" style="width:100%;box-sizing:border-box;padding:6px" placeholder="e.g. Left after group, told staff she was going home">' +
-      '<div id="chot-dc-log" style="margin:10px 0;font-size:14px"></div><button type="button" id="chot-dc-go" style="' + btnCss + '">Check and discharge</button>', '#b91c1c');
+      '<div id="chot-dc-log" style="margin:10px 0;font-size:14px"></div><button type="button" id="chot-dc-go" style="' + btnCss + '">Check and discharge</button>' + backLink(), '#b91c1c');
+    wireBack();
+    // 0.5.0: what she picks and types here is kept for this tab until the discharge is done (DRAFT).
+    var dkey = 'dc|' + P.cid, bx = $id('chot-dc');
+    DRAFT.attach(bx, dkey);
+    var was = DRAFT.extra(dkey);
+    if (DRAFT.restore(bx, dkey) || was.saving) {
+      DRAFT.note(bx, dkey, function () { openDischarge({ cid: P.cid, inq: P.inq }); },
+        was.saving ? 'This discharge was being saved when the box closed or the page changed. Look at the Admissions tab first: it may be done already. What you typed is below.' : null);
+      DRAFT.extra(dkey, { saving: false });
+    }
     $id('chot-dc-go').onclick = async function () {
       var why = (document.querySelector('input[name=chot-dc-why]:checked') || {}).value;
       var dd = $id('chot-dc-d').value, tt = $id('chot-dc-t').value, rr = $id('chot-dc-r').value.trim();
@@ -2174,16 +2524,21 @@ var DCH = (function () {
       lg.textContent = 'Checking attendance after ' + mdy(dd) + '...';
       var later = [];
       var dt = new Date(dd + 'T12:00:00');
-      for (var i = 1; i <= 7; i++) {
+      if ((new Date(CT().date + 'T12:00:00') - dt) / 864e5 > 31) { lg.innerHTML = '<span style="color:#b91c1c">That date is more than a month ago. Ask Mendy before discharging this far back.</span>'; return; }
+      for (var i = 1; i <= 31; i++) {
         var x = new Date(dt.getTime() + i * 864e5); var iso = x.toISOString().slice(0, 10); if (iso > CT().date) break;
         try { var a = await post('/attendance/attendeddatatable', { location_id: 21, datechosen: iso, service_id: 0, draw: 1, start: 0, length: 1000 }); if ((a.data || []).some(function (r) { return strip(r.name).toLowerCase().indexOf(P.name.split(' ').slice(-1)[0].toLowerCase()) > -1 && strip(r.name).toLowerCase().indexOf(P.name.split(' ')[0].toLowerCase()) > -1; })) later.push(mdy(iso)); } catch (e) {}
       }
       if (later.length) { lg.innerHTML = '<span style="color:#b91c1c">Stopped. ' + esc(P.short) + ' has attendance marked after the discharge date (' + later.join(', ') + '). Check the date, or ask Mendy.</span>'; return; }
+      lg.textContent = 'Checking notes after ' + mdy(dd) + '...';
+      var docs;
+      try { docs = await docsAfter(P, dd); } catch (e) { lg.innerHTML = '<span style="color:#b91c1c">Stopped. ' + esc(e.message) + ' Nothing was saved. Try again, or tell Mendy.</span>'; return; }
+      if (docs.length) { lg.innerHTML = '<div style="background:#fef2f2;border:2px solid #b91c1c;border-radius:8px;padding:10px"><b>Stopped. Nothing was saved.</b> ' + esc(P.short) + ' has ' + docs.length + ' note' + (docs.length > 1 ? 's' : '') + ' dated after ' + mdy(dd) + ':<ul style="margin:6px 0 6px 18px;padding:0">' + docs.slice(0, 8).map(function (x) { return '<li>' + esc(x) + '</li>'; }).join('') + '</ul>Check the date. If the date is right, those notes must be retired first (Connie marks them Entered in Error). Tell Mendy.</div>'; return; }
       if (!confirm((practiceOn() ? 'PRACTICE RUN. Nothing will be saved.\n\n' : '') + 'Discharge ' + P.name + ' on ' + mdy(dd) + ' at ' + t12(tt) + ' (' + DC[why].label + ')? This can\'t be undone here.')) return;
       state.running = true; $id('chot-dc-go').disabled = true;
       // `pressed` turns true the moment LightningStep's Save has really been clicked. From then on the discharge
       // may have gone through whatever happens next, so nothing is said until the admissions list has been read.
-      var fr, pressed = false, trouble = null;
+      var fr, pressed = false, trouble = null, seen = { approval: false }, hist0 = null;
       try {
         lg.textContent = 'Opening the admission...';
         fr = await frame('/admission/' + P.adm + '/edit');
@@ -2197,10 +2552,12 @@ var DCH = (function () {
         await sleep(400);
         var chk = { date: d.querySelector('[name=datedischarge]').value, time: d.querySelector('[name=timedischarge]').value, type: d.querySelector('[name=dctype_id]').value, code: d.querySelector('[name=dcstatuscode]').value, follow: fu ? fu.checked : false };
         if (chk.date !== dd || chk.time.slice(0, 5) !== tt || chk.type !== DC[why].type || chk.code !== DC[why].code || chk.follow) throw new Error('The form didn\'t take the values (' + JSON.stringify(chk) + '). Nothing was saved.');
+        hist0 = practiceOn() ? null : await history(P.adm);
         lg.textContent = 'Saving the discharge...';
+        if (!practiceOn()) DRAFT.extra(dkey, { saving: true });
         press(d.getElementById('btnsubmit'), 'Discharge: save the discharge');
         pressed = true;
-        await approveFlow(w, 'Discharge entered with ' + TOOL + ': ' + rr, function (m) { lg.textContent = m + '...'; }, '/admission/' + P.adm + '/edit');
+        await approveFlow(w, 'Discharge entered with ' + TOOL + ': ' + rr, function (m) { lg.textContent = m + '...'; }, '/admission/' + P.adm + '/edit', seen);
       } catch (e) {
         if (!pressed) {
           // Before Save: nothing was sent.
@@ -2214,7 +2571,8 @@ var DCH = (function () {
             lg.innerHTML = '<div style="background:#fffbeb;border:2px solid #d97706;border-radius:8px;padding:10px"><b>Practice run finished. Nothing was saved.</b> ' + esc(P.short) + ' is still admitted.<br>A real run saves the discharge for ' + mdy(dd) + ' at ' + esc(t12(tt)) + ' (' + esc(DC[why].label) + ').</div>';
             return;
           }
-          lg.innerHTML = '<div style="background:#fef2f2;border:2px solid #b91c1c;border-radius:8px;padding:10px"><b>Stopped.</b> ' + esc(e.message) + '<br>Check the Admissions tab before trying again.</div>';
+          DRAFT.extra(dkey, { saving: false }); $id('chot-dc-go').disabled = false;
+          lg.innerHTML = '<div style="background:#fef2f2;border:2px solid #b91c1c;border-radius:8px;padding:10px"><b>Stopped. Nothing was saved.</b> ' + esc(e.message) + '<br>What you typed is kept. Check the Admissions tab before trying again.</div>';
           return;
         }
         // After Save: the save may have worked all the same. Keep what went wrong, and look before saying anything.
@@ -2224,24 +2582,41 @@ var DCH = (function () {
       // 1.5 seconds apart, until this admission says Discharged. The frame stays until then, so a save that is
       // still on its way is not cut off.
       lg.textContent = 'Checking that LightningStep shows the discharge...';
-      var ok = false;
+      var ok = false, arow = null;
       for (var n = 0; n < 10 && !ok; n++) {
         if (n) await sleep(1500);
         try {
           var adm = await post('/admission/getadmissionsdatatable', { inquiry_id: P.inq, client_id: P.cid, profile: 'client', draw: 1 });
           var row = (adm.data || []).find(function (a) { return String(a.id) === P.adm; });
-          ok = !!(row && /discharg/i.test(strip(row.status)));
+          ok = !!(row && /discharg/i.test(strip(row.status))); if (ok) arow = row;
         } catch (x) {}
       }
       try { if (fr) fr.remove(); } catch (x) {}
-      state.running = false;
-      lg.innerHTML = ok ? '<div style="background:#f0fdf4;border:2px solid #166534;border-radius:8px;padding:10px"><b>Done.</b> ' + esc(P.short) + ' is discharged as of ' + mdy(dd) + ' at ' + esc(t12(tt)) + ' (' + esc(DC[why].label) + ').<br>Unity Living: tell Jason the discharge date if they live there.</div>'
-        : '<div style="background:#fef2f2;border:2px solid #b91c1c;border-radius:8px;padding:10px"><b>LightningStep didn\'t confirm the discharge.</b> Open the Admissions tab and look before you try again.' +
+      if (!ok) {
+        state.running = false;
+        lg.innerHTML = '<div style="background:#fef2f2;border:2px solid #b91c1c;border-radius:8px;padding:10px"><b>LightningStep didn\'t confirm the discharge.</b> Open the Admissions tab and look before you try again.' +
           (trouble && trouble.message ? '<div style="margin-top:6px;font-size:13px;color:#555">What the tool saw: ' + esc(trouble.message) + '</div>' : '') + '</div>';
+        return;
+      }
+      // 0.5.0: the discharge is saved. Every step after it is checked and shown, so nothing is left half done.
+      DRAFT.clear(dkey);
+      lg.textContent = 'Discharged. Checking every step after it (this takes up to a minute)...';
+      var steps = [['ok', 'Admission ' + P.adm + ' saved as Discharged: ' + mdy(dd) + ' at ' + t12(tt) + ' (' + DC[why].label + ').']];
+      steps.push(['ok', pressed && trouble ? 'LightningStep\'s own steps ended with a hiccup, but its admissions list shows the discharge.' : seen.approval ? 'LightningStep\'s steps went through: Save, Approve change, the approval box and CONFIRM.' : 'LightningStep took the Save (no review step was needed).']);
+      steps.push(rowStep(arow, dd, why));
+      steps.push(await jobStep(P, hist0, seen.approval));
+      steps.push(await censusStep(P, dd));
+      steps.push(await calendarStep(P));
+      steps.push(['info', 'If ' + P.short + ' lives at Unity Living, tell Jason the discharge date.']);
+      state.running = false;
+      var mark = { ok: ['#166534', '\u2713'], warn: ['#b45309', '!'], info: ['#1d4ed8', 'i'] };
+      var look = steps.some(function (x) { return x[0] === 'warn'; });
+      lg.innerHTML = '<div style="background:' + (look ? '#fffbeb' : '#f0fdf4') + ';border:2px solid ' + (look ? '#d97706' : '#166534') + ';border-radius:8px;padding:10px"><b>' + (look ? esc(P.short) + ' is discharged. Some steps need a look (marked !).' : 'Done. ' + esc(P.short) + ' is fully discharged. Every step checked.') + '</b>' +
+        '<ol style="margin:8px 0 0 18px;padding:0">' + steps.map(function (x) { var m = mark[x[0]] || mark.info; return '<li style="margin:3px 0"><b style="color:' + m[0] + '">' + m[1] + '</b> ' + esc(x[1]) + '</li>'; }).join('') + '</ol></div>';
     };
   }
 
-  return { openDischarge: openDischarge, post: post, strip: strip, busy: function () { return !!state.running; } };
+  return { openDischarge: openDischarge, openPicker: openPicker, post: post, strip: strip, busy: function () { return !!state.running; } };
 })();
 
 // ---------- Chart check (read only) ----------
@@ -2586,6 +2961,14 @@ var INS = (function () {
       '<div id="chot-ins-m" style="margin:10px 0;color:#555;font-size:14px">The VOB must be for this patient. Nothing is saved until you have checked the next screen.</div>' +
       '<button type="button" id="chot-ins-go" style="' + btnCss + '">Check and review</button>');
     $id('chot-ins-go').onclick = function () { check(P); };
+    // 0.5.0: the VOB paste is kept for this tab (per patient) until the change is saved.
+    var key = 'ins|' + P.ctx.clientId, b = $id('chot-ins');
+    DRAFT.attach(b, key);
+    var kx = DRAFT.extra(key);
+    if (DRAFT.restore(b, key, function (k) { return k === 'chot-ins-v'; }) || kx.saving) {
+      DRAFT.note(b, key, function () { first(P); }, kx.saving ? 'This insurance change was being saved when the box closed or the page changed. Look at the insurance list above first: it may be done already.' : null);
+      DRAFT.extra(key, { saving: false });
+    }
   }
 
   // "Check and review": the VOB must be for the person on this chart (samePerson, New patient's own compare).
@@ -2645,7 +3028,12 @@ var INS = (function () {
       $id('chot-insf-last').oninput = function () { lastTyped = true; };
       $id('chot-insf-eff').oninput = function () { if (!lastTyped) $id('chot-insf-last').value = dayBefore($id('chot-insf-eff').value); };
     }
-    if ($id('chot-ins-run')) $id('chot-ins-run').onclick = function () { run(P, v, c, old); };
+    // 0.5.0: her changes on this screen come back for the same VOB paste only.
+    var key = 'ins|' + P.ctx.clientId, sig = String(raw || '').replace(/\s+/g, ' ').trim(), kx = DRAFT.extra(key);
+    var mine = function (k) { return k.indexOf('chot-insf-') === 0 || k === 'name:chot-ins-old'; };
+    if (kx.sig === sig) { if (DRAFT.restore($id('chot-ins'), key, mine) && $id('chot-insf-last') && DRAFT.read(key).v['chot-insf-last']) lastTyped = true; }
+    else { DRAFT.forget(key, mine); DRAFT.extra(key, { sig: sig }); }
+    if ($id('chot-ins-run')) $id('chot-ins-run').onclick = function () { if (!practiceOn()) DRAFT.extra(key, { saving: true }); run(P, v, c, old); };
   }
 
   // ----- the run -----
@@ -2694,6 +3082,7 @@ var INS = (function () {
       else if (!hold.pressed) {
         // Before any LightningStep button was clicked: nothing was sent.
         state.running = false; mark(0, false, e && e.otherPerson ? 'stopped' : String((e && e.message) || e));
+        DRAFT.extra('ins|' + P.ctx.clientId, { saving: false }); // 0.5.0: nothing was sent, so the kept typing is still good
         done('<div style="' + RED + '">' + (e && e.otherPerson ? '<b>This VOB is for a different person.</b> LightningStep\'s own record of this patient does not agree with the name or the date of birth in the VOB.' : '<b>Stopped.</b> ' + esc(String((e && e.message) || e))) + ' Nothing was saved.</div>');
         return;
       } else { trouble = e; mark(0, false, 'not confirmed yet'); }
@@ -2792,6 +3181,7 @@ var INS = (function () {
     var msg = chatMessage('insurance', { name: P.name, dob: v.dob, insurance: c.name, contractId: c.id, member: f.member, group: f.group, eff: f.eff, verified: f.ver, old: old ? { name: old.name, ended: ended ? f.last : '' } : null });
     var lines = [esc(c.name) + ' is the Primary insurance, ' + (f.ver ? 'verified ' + esc(verUs) : 'NOT verified yet') + '.'];
     if (old) lines.push(ended ? esc(old.name) + ' ended on ' + esc(usDate(f.last)) + ' and is not active.' : esc(old.name) + ' stays on the chart as Secondary.');
+    DRAFT.clear('ins|' + P.ctx.clientId); // 0.5.0: saved and checked: nothing kept
     done('<div style="' + GREEN + '"><b>Done. The insurance is updated for ' + esc(P.name) + '.</b>' +
       '<ul style="margin:6px 0 6px 18px;padding:0">' + lines.map(function (x) { return '<li>' + x + '</li>'; }).join('') + '</ul>' + rule +
       (f.ver ? '' : '<div style="margin-top:4px">The insurance is not verified yet. When the VOB is done, click <b>Verify insurance</b> on the chart.</div>') +
@@ -2892,7 +3282,14 @@ var VER = (function () {
       '</table>' +
       '<div id="chot-ver-m" style="margin:10px 0;font-size:14px;color:#555">' + (practiceOn() ? 'Practice mode is on, so nothing will be saved.' : 'Nothing is saved until you click <b>Mark Verified</b>.') + '</div>' +
       '<button type="button" id="chot-ver-go" style="' + btnCss + '">' + (practiceOn() ? 'Practice run (saves nothing)' : 'Mark Verified') + '</button>');
-    var vobContract = '';
+    // 0.5.0 drafts: what she types or pastes here is kept in this tab until it is saved (key: this chart).
+    var key = 'ver|' + P.ctx.clientId, b = $id('chot-ver'), kx = DRAFT.extra(key);
+    DRAFT.attach(b, key);
+    if (DRAFT.restore(b, key) || kx.saving) {
+      DRAFT.note(b, key, function () { form(P); }, kx.saving ? 'This insurance was being marked Verified when the box closed or the page changed. Look at the "Verified now" column first: it may be done already.' : null);
+      DRAFT.extra(key, { saving: false });
+    }
+    var vobContract = kx.vobContract || '';
     $id('chot-ver-fill').onclick = function () {
       var v = parseVob($id('chot-ver-v').value), m = $id('chot-ver-m');
       if (!v.name || !v.dob) { m.innerHTML = '<span style="color:#b91c1c">The VOB paste needs at least NAME and DOB lines. Copy the whole VOB message from Teams.</span>'; return; }
@@ -2900,11 +3297,12 @@ var VER = (function () {
         var same = samePerson(v, { name: P.name, dob: P.dob });
         if (same.name !== true || same.dob === false) { m.innerHTML = '<div style="' + RED + '"><b>This VOB is for a different person.</b> The VOB is for ' + esc(v.name) + '. This chart is ' + esc(P.name) + '. Nothing was filled in.</div>'; return; }
       }
-      var c = pickContract(v, false); vobContract = c && c.id && !c.stop ? c.id : '';
+      var c = pickContract(v, false); vobContract = c && c.id && !c.stop ? c.id : ''; DRAFT.extra(key, { vobContract: vobContract });
       if (v.verified && isoDate(v.verified)) $id('chot-ver-date').value = isoDate(v.verified);
       if (v.rep) $id('chot-ver-rep').value = v.rep;
       if (v.callRef) $id('chot-ver-ref').value = v.callRef;
       if (!$id('chot-ver-res').value.trim()) $id('chot-ver-res').value = 'Verified in the Teams VOB' + (v.authReq ? '. Auth required: ' + v.authReq : '') + '. ';
+      DRAFT.snap(b); // 0.5.0: what Fill in put in the boxes is kept too
       m.innerHTML = (P.name ? '' : '<div style="' + AMBER + '">This patient is not on today\'s census, so the VOB name could not be checked. Check it yourself: the VOB is for ' + esc(v.name) + '.</div>') +
         (v.verified ? 'Filled in from the VOB. Check the boxes.' : '<span style="color:#b91c1c">The VOB has no DATE VERIFIED line with a date. Type the date yourself, or wait for the VOB to be done.</span>');
     };
@@ -2918,6 +3316,7 @@ var VER = (function () {
       if (miss.length) { m.innerHTML = '<span style="color:#b91c1c">Fill in: ' + miss.join(', ') + '.</span>'; return; }
       if (f.date > NP.CT().date) { m.innerHTML = '<span style="color:#b91c1c">The date verified can\'t be in the future.</span>'; return; }
       var row = active.filter(function (r) { return r.id === picked.value; })[0];
+      if (!practiceOn()) DRAFT.extra(key, { saving: true });
       run(P, row, f);
     };
   }
@@ -2982,7 +3381,12 @@ var VER = (function () {
         done('<div style="' + AMBER + '"><b>Practice run finished. Nothing was saved.</b><br>A real run marks ' + esc(row.name) + ' Verified (' + esc(us) + '), saves the line below in Additional Information, then reads the insurance back.<div style="margin-top:6px;font-size:13px;color:#333">' + esc(line) + '</div></div>');
         return;
       }
-      if (!pressed) { mark(i, false, 'stopped'); done('<div style="' + RED + '"><b>Stopped.</b> ' + esc(e && e.plain ? e.message : String((e && e.message) || e) + ' Nothing was saved.') + '</div>'); return; }
+      if (!pressed) {
+        DRAFT.extra('ver|' + P.ctx.clientId, { saving: false }); // 0.5.0: nothing was sent, so what she typed is still good
+        mark(i, false, 'stopped'); done('<div style="' + RED + '"><b>Stopped.</b> ' + esc(e && e.plain ? e.message : String((e && e.message) || e) + ' Nothing was saved.') + '</div><button type="button" id="chot-ver-back" style="margin-top:6px;padding:5px 12px;border-radius:6px;border:1px solid #555;background:#fff;cursor:pointer">Back to the form (what you typed is kept)</button>');
+        if ($id('chot-ver-back')) $id('chot-ver-back').onclick = function () { form(P); };
+        return;
+      }
     }
     // What decides is the insurance's own page: up to 10 reads, 1.5 seconds apart.
     mark(2, null, 'checking');
@@ -2998,6 +3402,7 @@ var VER = (function () {
     mark(2, ok, ok ? 'Verified' : 'not Verified yet');
     var link = '<a href="/payor/' + esc(row.id) + '/edit" target="_blank" rel="noopener">Open the insurance</a>';
     if (!ok) { done('<div style="' + RED + '"><b>LightningStep didn\'t confirm it.</b> ' + esc(row.name) + ' does not show as Verified. ' + link + ' and look before you try again.</div>'); return; }
+    DRAFT.clear('ver|' + P.ctx.clientId); // 0.5.0: saved and checked: nothing kept
     done('<div style="' + GREEN + '"><b>Done. ' + esc(row.name) + ' is marked Verified (' + esc(us) + ').</b><div style="margin-top:6px;font-size:14px">Saved in Additional Information: ' + esc(line) + '</div><div style="margin-top:8px">' + link + '. Click <b>Chart check</b> to see what is still missing.</div></div>');
   }
 
@@ -3061,6 +3466,10 @@ var ECN = (function () {
       if (!ctx.inquiryId) throw plain('The chart\'s inquiry could not be found. Nothing was changed. Tell Mendy.');
     } catch (e) { if ($id('chot-ecn')) box('<p style="margin:8px 0;color:#b91c1c">' + esc(e && e.plain ? e.message : 'The chart could not be read.') + '</p>'); return; }
     if (!$id('chot-ecn')) return;
+    form(ctx, C);
+  }
+
+  function form(ctx, C) {
     var has = C.emergency && Array.isArray(C.emergency.list) && C.emergency.list.length > 0;
     box((has ? '<div style="' + AMBER + '">This chart already has an emergency contact. Add another only if the patient gives you a second one.</div>' : '<p style="margin:6px 0">No emergency contact is on this chart yet.</p>') +
       '<table style="width:100%;border-collapse:collapse;font-size:14px;margin-top:6px">' +
@@ -3073,6 +3482,13 @@ var ECN = (function () {
       '<div style="color:#555;font-size:12px;margin-top:4px">The patient gives you this person. An emergency contact is not a release of information: for that, use the ROI button.</div>' +
       '<div id="chot-ecn-m" style="margin:10px 0;font-size:14px;color:#555">' + (practiceOn() ? 'Practice mode is on, so nothing will be saved.' : 'Nothing is saved until you click <b>Add emergency contact</b>.') + '</div>' +
       '<button type="button" id="chot-ecn-go" style="' + btnCss + '">' + (practiceOn() ? 'Practice run (saves nothing)' : 'Add emergency contact') + '</button>');
+    // 0.5.0 drafts: what she types here is kept in this tab until it is saved (key: this chart).
+    var key = 'ecn|' + ctx.clientId, b = $id('chot-ecn'), kx = DRAFT.extra(key);
+    DRAFT.attach(b, key);
+    if (DRAFT.restore(b, key) || kx.saving) {
+      DRAFT.note(b, key, function () { form(ctx, C); }, kx.saving ? 'This emergency contact was being saved when the box closed or the page changed. Open Contacts on the chart first: it may be there already.' : null);
+      DRAFT.extra(key, { saving: false });
+    }
     $id('chot-ecn-go').onclick = function () {
       var f = { first: tc($id('chot-ecn-first').value.trim()), last: tc($id('chot-ecn-last').value.trim()), rel: tc($id('chot-ecn-rel').value.trim()), phone: $id('chot-ecn-phone').value.replace(/\D/g, '') };
       if (f.phone.length === 11 && f.phone.charAt(0) === '1') f.phone = f.phone.slice(1);
@@ -3080,6 +3496,7 @@ var ECN = (function () {
       if (!f.first) miss.push('first name'); if (!f.last) miss.push('last name'); if (!f.rel) miss.push('relationship');
       if (f.phone.length !== 10) miss.push('a phone number with 10 numbers');
       if (miss.length) { $id('chot-ecn-m').innerHTML = '<span style="color:#b91c1c">Fill in: ' + miss.join(', ') + '.</span>'; return; }
+      if (!practiceOn()) DRAFT.extra(key, { saving: true });
       run(ctx, C, f);
     };
   }
@@ -3129,7 +3546,12 @@ var ECN = (function () {
         done('<div style="' + AMBER + '"><b>Practice run finished. Nothing was saved.</b><br>A real run adds ' + esc(who) + ', phone ' + esc(f.phone) + ', as the emergency contact on this chart, then reads the chart back.</div>');
         return;
       }
-      if (!pressed) { mark(i, false, 'stopped'); done('<div style="' + RED + '"><b>Stopped.</b> ' + esc(e && e.plain ? e.message : String((e && e.message) || e) + ' Nothing was saved.') + '</div>'); return; }
+      if (!pressed) {
+        DRAFT.extra('ecn|' + ctx.clientId, { saving: false }); // 0.5.0: nothing was sent, so what she typed is still good
+        mark(i, false, 'stopped'); done('<div style="' + RED + '"><b>Stopped.</b> ' + esc(e && e.plain ? e.message : String((e && e.message) || e) + ' Nothing was saved.') + '</div><button type="button" id="chot-ecn-back" style="margin-top:6px;padding:5px 12px;border-radius:6px;border:1px solid #555;background:#fff;cursor:pointer">Back to the form (what you typed is kept)</button>');
+        if ($id('chot-ecn-back')) $id('chot-ecn-back').onclick = function () { form(ctx, C); };
+        return;
+      }
     }
     // What decides: a new contact id on the chart page whose own page says emergency contact, with this first name.
     mark(2, null, 'checking');
@@ -3151,6 +3573,7 @@ var ECN = (function () {
     try { if (fr) fr.remove(); } catch (x) {}
     mark(2, !!okId, okId ? 'on the chart' : 'not seen yet');
     if (!okId) { done('<div style="' + RED + '"><b>LightningStep didn\'t confirm it.</b> The new emergency contact does not show on the chart. Open Contacts on the chart and look before you try again.</div>'); return; }
+    DRAFT.clear('ecn|' + ctx.clientId); // 0.5.0: saved and checked: nothing kept
     done('<div style="' + GREEN + '"><b>Done. ' + esc(who) + ' is the emergency contact.</b><div style="margin-top:6px">Phone: ' + esc(f.phone) + '.</div><div style="margin-top:8px">Click <b>Chart check</b> to see what is still missing.</div></div>');
   }
 

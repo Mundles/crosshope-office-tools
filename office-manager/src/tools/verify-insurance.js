@@ -81,7 +81,14 @@ var VER = (function () {
       '</table>' +
       '<div id="chot-ver-m" style="margin:10px 0;font-size:14px;color:#555">' + (practiceOn() ? 'Practice mode is on, so nothing will be saved.' : 'Nothing is saved until you click <b>Mark Verified</b>.') + '</div>' +
       '<button type="button" id="chot-ver-go" style="' + btnCss + '">' + (practiceOn() ? 'Practice run (saves nothing)' : 'Mark Verified') + '</button>');
-    var vobContract = '';
+    // 0.5.0 drafts: what she types or pastes here is kept in this tab until it is saved (key: this chart).
+    var key = 'ver|' + P.ctx.clientId, b = $id('chot-ver'), kx = DRAFT.extra(key);
+    DRAFT.attach(b, key);
+    if (DRAFT.restore(b, key) || kx.saving) {
+      DRAFT.note(b, key, function () { form(P); }, kx.saving ? 'This insurance was being marked Verified when the box closed or the page changed. Look at the "Verified now" column first: it may be done already.' : null);
+      DRAFT.extra(key, { saving: false });
+    }
+    var vobContract = kx.vobContract || '';
     $id('chot-ver-fill').onclick = function () {
       var v = parseVob($id('chot-ver-v').value), m = $id('chot-ver-m');
       if (!v.name || !v.dob) { m.innerHTML = '<span style="color:#b91c1c">The VOB paste needs at least NAME and DOB lines. Copy the whole VOB message from Teams.</span>'; return; }
@@ -89,11 +96,12 @@ var VER = (function () {
         var same = samePerson(v, { name: P.name, dob: P.dob });
         if (same.name !== true || same.dob === false) { m.innerHTML = '<div style="' + RED + '"><b>This VOB is for a different person.</b> The VOB is for ' + esc(v.name) + '. This chart is ' + esc(P.name) + '. Nothing was filled in.</div>'; return; }
       }
-      var c = pickContract(v, false); vobContract = c && c.id && !c.stop ? c.id : '';
+      var c = pickContract(v, false); vobContract = c && c.id && !c.stop ? c.id : ''; DRAFT.extra(key, { vobContract: vobContract });
       if (v.verified && isoDate(v.verified)) $id('chot-ver-date').value = isoDate(v.verified);
       if (v.rep) $id('chot-ver-rep').value = v.rep;
       if (v.callRef) $id('chot-ver-ref').value = v.callRef;
       if (!$id('chot-ver-res').value.trim()) $id('chot-ver-res').value = 'Verified in the Teams VOB' + (v.authReq ? '. Auth required: ' + v.authReq : '') + '. ';
+      DRAFT.snap(b); // 0.5.0: what Fill in put in the boxes is kept too
       m.innerHTML = (P.name ? '' : '<div style="' + AMBER + '">This patient is not on today\'s census, so the VOB name could not be checked. Check it yourself: the VOB is for ' + esc(v.name) + '.</div>') +
         (v.verified ? 'Filled in from the VOB. Check the boxes.' : '<span style="color:#b91c1c">The VOB has no DATE VERIFIED line with a date. Type the date yourself, or wait for the VOB to be done.</span>');
     };
@@ -107,6 +115,7 @@ var VER = (function () {
       if (miss.length) { m.innerHTML = '<span style="color:#b91c1c">Fill in: ' + miss.join(', ') + '.</span>'; return; }
       if (f.date > NP.CT().date) { m.innerHTML = '<span style="color:#b91c1c">The date verified can\'t be in the future.</span>'; return; }
       var row = active.filter(function (r) { return r.id === picked.value; })[0];
+      if (!practiceOn()) DRAFT.extra(key, { saving: true });
       run(P, row, f);
     };
   }
@@ -171,7 +180,12 @@ var VER = (function () {
         done('<div style="' + AMBER + '"><b>Practice run finished. Nothing was saved.</b><br>A real run marks ' + esc(row.name) + ' Verified (' + esc(us) + '), saves the line below in Additional Information, then reads the insurance back.<div style="margin-top:6px;font-size:13px;color:#333">' + esc(line) + '</div></div>');
         return;
       }
-      if (!pressed) { mark(i, false, 'stopped'); done('<div style="' + RED + '"><b>Stopped.</b> ' + esc(e && e.plain ? e.message : String((e && e.message) || e) + ' Nothing was saved.') + '</div>'); return; }
+      if (!pressed) {
+        DRAFT.extra('ver|' + P.ctx.clientId, { saving: false }); // 0.5.0: nothing was sent, so what she typed is still good
+        mark(i, false, 'stopped'); done('<div style="' + RED + '"><b>Stopped.</b> ' + esc(e && e.plain ? e.message : String((e && e.message) || e) + ' Nothing was saved.') + '</div><button type="button" id="chot-ver-back" style="margin-top:6px;padding:5px 12px;border-radius:6px;border:1px solid #555;background:#fff;cursor:pointer">Back to the form (what you typed is kept)</button>');
+        if ($id('chot-ver-back')) $id('chot-ver-back').onclick = function () { form(P); };
+        return;
+      }
     }
     // What decides is the insurance's own page: up to 10 reads, 1.5 seconds apart.
     mark(2, null, 'checking');
@@ -187,6 +201,7 @@ var VER = (function () {
     mark(2, ok, ok ? 'Verified' : 'not Verified yet');
     var link = '<a href="/payor/' + esc(row.id) + '/edit" target="_blank" rel="noopener">Open the insurance</a>';
     if (!ok) { done('<div style="' + RED + '"><b>LightningStep didn\'t confirm it.</b> ' + esc(row.name) + ' does not show as Verified. ' + link + ' and look before you try again.</div>'); return; }
+    DRAFT.clear('ver|' + P.ctx.clientId); // 0.5.0: saved and checked: nothing kept
     done('<div style="' + GREEN + '"><b>Done. ' + esc(row.name) + ' is marked Verified (' + esc(us) + ').</b><div style="margin-top:6px;font-size:14px">Saved in Additional Information: ' + esc(line) + '</div><div style="margin-top:8px">' + link + '. Click <b>Chart check</b> to see what is still missing.</div></div>');
   }
 

@@ -55,6 +55,10 @@ var ECN = (function () {
       if (!ctx.inquiryId) throw plain('The chart\'s inquiry could not be found. Nothing was changed. Tell Mendy.');
     } catch (e) { if ($id('chot-ecn')) box('<p style="margin:8px 0;color:#b91c1c">' + esc(e && e.plain ? e.message : 'The chart could not be read.') + '</p>'); return; }
     if (!$id('chot-ecn')) return;
+    form(ctx, C);
+  }
+
+  function form(ctx, C) {
     var has = C.emergency && Array.isArray(C.emergency.list) && C.emergency.list.length > 0;
     box((has ? '<div style="' + AMBER + '">This chart already has an emergency contact. Add another only if the patient gives you a second one.</div>' : '<p style="margin:6px 0">No emergency contact is on this chart yet.</p>') +
       '<table style="width:100%;border-collapse:collapse;font-size:14px;margin-top:6px">' +
@@ -67,6 +71,13 @@ var ECN = (function () {
       '<div style="color:#555;font-size:12px;margin-top:4px">The patient gives you this person. An emergency contact is not a release of information: for that, use the ROI button.</div>' +
       '<div id="chot-ecn-m" style="margin:10px 0;font-size:14px;color:#555">' + (practiceOn() ? 'Practice mode is on, so nothing will be saved.' : 'Nothing is saved until you click <b>Add emergency contact</b>.') + '</div>' +
       '<button type="button" id="chot-ecn-go" style="' + btnCss + '">' + (practiceOn() ? 'Practice run (saves nothing)' : 'Add emergency contact') + '</button>');
+    // 0.5.0 drafts: what she types here is kept in this tab until it is saved (key: this chart).
+    var key = 'ecn|' + ctx.clientId, b = $id('chot-ecn'), kx = DRAFT.extra(key);
+    DRAFT.attach(b, key);
+    if (DRAFT.restore(b, key) || kx.saving) {
+      DRAFT.note(b, key, function () { form(ctx, C); }, kx.saving ? 'This emergency contact was being saved when the box closed or the page changed. Open Contacts on the chart first: it may be there already.' : null);
+      DRAFT.extra(key, { saving: false });
+    }
     $id('chot-ecn-go').onclick = function () {
       var f = { first: tc($id('chot-ecn-first').value.trim()), last: tc($id('chot-ecn-last').value.trim()), rel: tc($id('chot-ecn-rel').value.trim()), phone: $id('chot-ecn-phone').value.replace(/\D/g, '') };
       if (f.phone.length === 11 && f.phone.charAt(0) === '1') f.phone = f.phone.slice(1);
@@ -74,6 +85,7 @@ var ECN = (function () {
       if (!f.first) miss.push('first name'); if (!f.last) miss.push('last name'); if (!f.rel) miss.push('relationship');
       if (f.phone.length !== 10) miss.push('a phone number with 10 numbers');
       if (miss.length) { $id('chot-ecn-m').innerHTML = '<span style="color:#b91c1c">Fill in: ' + miss.join(', ') + '.</span>'; return; }
+      if (!practiceOn()) DRAFT.extra(key, { saving: true });
       run(ctx, C, f);
     };
   }
@@ -123,7 +135,12 @@ var ECN = (function () {
         done('<div style="' + AMBER + '"><b>Practice run finished. Nothing was saved.</b><br>A real run adds ' + esc(who) + ', phone ' + esc(f.phone) + ', as the emergency contact on this chart, then reads the chart back.</div>');
         return;
       }
-      if (!pressed) { mark(i, false, 'stopped'); done('<div style="' + RED + '"><b>Stopped.</b> ' + esc(e && e.plain ? e.message : String((e && e.message) || e) + ' Nothing was saved.') + '</div>'); return; }
+      if (!pressed) {
+        DRAFT.extra('ecn|' + ctx.clientId, { saving: false }); // 0.5.0: nothing was sent, so what she typed is still good
+        mark(i, false, 'stopped'); done('<div style="' + RED + '"><b>Stopped.</b> ' + esc(e && e.plain ? e.message : String((e && e.message) || e) + ' Nothing was saved.') + '</div><button type="button" id="chot-ecn-back" style="margin-top:6px;padding:5px 12px;border-radius:6px;border:1px solid #555;background:#fff;cursor:pointer">Back to the form (what you typed is kept)</button>');
+        if ($id('chot-ecn-back')) $id('chot-ecn-back').onclick = function () { form(ctx, C); };
+        return;
+      }
     }
     // What decides: a new contact id on the chart page whose own page says emergency contact, with this first name.
     mark(2, null, 'checking');
@@ -145,6 +162,7 @@ var ECN = (function () {
     try { if (fr) fr.remove(); } catch (x) {}
     mark(2, !!okId, okId ? 'on the chart' : 'not seen yet');
     if (!okId) { done('<div style="' + RED + '"><b>LightningStep didn\'t confirm it.</b> The new emergency contact does not show on the chart. Open Contacts on the chart and look before you try again.</div>'); return; }
+    DRAFT.clear('ecn|' + ctx.clientId); // 0.5.0: saved and checked: nothing kept
     done('<div style="' + GREEN + '"><b>Done. ' + esc(who) + ' is the emergency contact.</b><div style="margin-top:6px">Phone: ' + esc(f.phone) + '.</div><div style="margin-top:8px">Click <b>Chart check</b> to see what is still missing.</div></div>');
   }
 

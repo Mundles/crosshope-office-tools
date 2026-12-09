@@ -20,6 +20,7 @@ var NP = (function () {
     var b = $id('chot-np');
     if (!b) {
       b = document.createElement('div'); b.id = 'chot-np';
+      DRAFT.attach(b, 'np'); // 0.5.0: what she pastes and types is kept for this tab until the save finishes
       b.style.cssText = 'position:fixed;top:40px;left:50%;transform:translateX(-50%);z-index:2147483647;background:#fff;border:3px solid #0f766e;border-radius:12px;padding:16px;width:min(720px,96vw);max-height:88vh;overflow:auto;font:15px system-ui,"Segoe UI",sans-serif;color:#111;box-shadow:0 8px 30px rgba(0,0,0,.3)';
       document.body.appendChild(b);
     }
@@ -40,12 +41,27 @@ var NP = (function () {
       '<button type="button" id="chot-np-pick-php" style="' + btnCss + ';flex:1;padding:16px;font-size:17px">PHP or IOP</button>' +
       '<button type="button" id="chot-np-pick-op" style="' + btnCss + ';flex:1;padding:16px;font-size:17px;background:#155e75">Outpatient</button></div>' +
       '<div style="margin:10px 0 0;color:#555;font-size:14px">PHP or IOP: have the VOB message and the prescreen PDF ready. Outpatient: the VOB message only. Outpatient has no prescreen.</div>');
-    $id('chot-np-pick-php').onclick = function () { paste('PHPIOP'); };
-    $id('chot-np-pick-op').onclick = function () { paste('OP'); };
+    // A program button starts a new one: anything kept from before is dropped.
+    $id('chot-np-pick-php').onclick = function () { DRAFT.clear('np'); paste('PHPIOP'); };
+    $id('chot-np-pick-op').onclick = function () { DRAFT.clear('np'); paste('OP'); };
+    // 0.5.0: an unfinished New patient in this tab (box closed, page changed or reloaded): offer to pick it up.
+    if (DRAFT.has('np')) {
+      var x0 = DRAFT.extra('np');
+      var d0 = document.createElement('div');
+      d0.id = 'chot-np-resume';
+      d0.style.cssText = 'margin:10px 0 0;padding:10px;border-radius:8px;background:#fef9c3;border:1px solid #ca8a04;color:#713f12;font-size:14px';
+      d0.innerHTML = '<b>You have an unfinished New patient</b> (' + (x0.mode === 'OP' ? 'Outpatient' : 'PHP or IOP') + ', kept in this tab at ' + esc(DRAFT.when('np')) + ').' +
+        (x0.saving ? ' <b>It was being saved when the box closed or the page changed.</b> Search LightningStep for this person before you pick it up: it may be saved already.' : '') +
+        '<div style="margin-top:8px"><button type="button" id="chot-np-resume-go" style="' + btnCss + '">Pick up where I left off</button> <button type="button" id="chot-np-resume-new" style="padding:9px 14px;border-radius:8px;border:1px solid #999;background:#fff;cursor:pointer">Start over</button></div>';
+      $id('chot-np').appendChild(d0);
+      $id('chot-np-resume-go').onclick = function () { paste(x0.mode === 'OP' ? 'OP' : 'PHPIOP', true); };
+      $id('chot-np-resume-new').onclick = function () { DRAFT.clear('np'); openWizard(); };
+    }
   }
   // The paste screen. mode 'PHPIOP' is the screen 0.1 opened with. mode 'OP' is Outpatient: one box, no prescreen.
-  function paste(mode) {
+  function paste(mode, resume) {
     state = { vob: null, pre: null, running: false, mode: mode };
+    if (!resume) DRAFT.extra('np', { mode: mode, saving: false });
     if (mode === 'OP') {
       box('<p style="margin:8px 0">1. Paste the newest VOB message from the VOB chat in Teams. ' + vobChatLink() + '</p>' +
         '<textarea id="chot-np-v" rows="6" style="width:100%;box-sizing:border-box;border:2px solid #99f6e4;border-radius:8px;padding:8px" placeholder="Paste the VOB here (Ctrl+V)"></textarea>' +
@@ -56,6 +72,7 @@ var NP = (function () {
       $id('chot-np-go').onclick = function () { review(false); };
       $id('chot-np-novob').onclick = function () { review(true); };
       $id('chot-np-home').onclick = openWizard;
+      if (resume) pickUp(resume === 'back');
       return;
     }
     box('<p style="margin:8px 0">1. In Teams, open the VOB reply in <b>Crosshope VOB-Insurance-Billing</b>, select the whole message, copy it, and paste it here. ' + vobChatLink() + '</p>' +
@@ -72,6 +89,33 @@ var NP = (function () {
     drop.ondrop = function (e) { e.preventDefault(); drop.style.background = ''; if (e.dataTransfer.files[0]) readPdf(e.dataTransfer.files[0]); };
     file.onchange = function () { if (file.files[0]) readPdf(file.files[0]); };
     $id('chot-np-go').onclick = function () { review(false); };
+    if (resume) pickUp(resume === 'back');
+  }
+  // 0.5.0: puts back what was kept: the VOB paste, the prescreen (read from the PDF before, or pasted), the screen.
+  function pickUp(quiet) {
+    var b = $id('chot-np'), x = DRAFT.extra('np');
+    DRAFT.extra('np', { saving: false });
+    DRAFT.restore(b, 'np', function (k) { return k === 'chot-np-v'; });
+    var drop = $id('chot-np-d');
+    if (drop && x.pre) {
+      state.pre = x.pre;
+      drop.textContent = 'Prescreen kept from before: ' + (x.pre.name || '(no name)') + ', screened by ' + (x.pre.screenedBy || '?') + '. Drop the PDF again only if this is the wrong one.';
+      drop.style.borderStyle = 'solid';
+    } else if (drop && (DRAFT.read('np') || { v: {} }).v['chot-np-t']) {
+      pdfFallback();
+      DRAFT.restore(b, 'np', function (k) { return k === 'chot-np-t'; });
+      state.pre = parsePrescreen(textToLines($id('chot-np-t').value));
+    }
+    if (quiet) return; // Back from the review screen: the paste is simply still there
+    var n = document.createElement('div');
+    n.style.cssText = 'margin:8px 0;padding:8px 10px;border-radius:8px;background:#fef9c3;border:1px solid #ca8a04;color:#713f12;font-size:14px';
+    n.textContent = 'Your unfinished New patient came back. Check it, then click Check and review. Your changes on the next screen come back too.';
+    var go = $id('chot-np-go'); if (go) go.parentNode.insertBefore(n, go);
+  }
+  function pdfFallback() {
+    var drop = $id('chot-np-d'); if (!drop) return;
+    drop.innerHTML = 'Couldn\'t read that file as a prescreen. Open the PDF in Chrome, press Ctrl+A then Ctrl+C, and paste it here instead:<textarea id="chot-np-t" rows="3" style="width:100%;margin-top:8px"></textarea>';
+    $id('chot-np-t').oninput = function () { state.pre = parsePrescreen(textToLines($id('chot-np-t').value)); };
   }
   async function readPdf(f) {
     var drop = $id('chot-np-d');
@@ -84,10 +128,11 @@ var NP = (function () {
       if (!state.pre.name && !state.pre.screenedBy) throw new Error('not a prescreen');
       drop.textContent = 'Prescreen read: ' + (state.pre.name || '(no name)') + ', screened by ' + (state.pre.screenedBy || '?') + '.';
       drop.style.borderStyle = 'solid';
+      DRAFT.extra('np', { pre: state.pre }); // 0.5.0: kept for this tab, so a closed box doesn't need the PDF again
     } catch (e) {
       state.pre = null;
-      drop.innerHTML = 'Couldn\'t read that file as a prescreen. Open the PDF in Chrome, press Ctrl+A then Ctrl+C, and paste it here instead:<textarea id="chot-np-t" rows="3" style="width:100%;margin-top:8px"></textarea>';
-      $id('chot-np-t').oninput = function () { state.pre = parsePrescreen(textToLines($id('chot-np-t').value)); };
+      DRAFT.extra('np', { pre: null });
+      pdfFallback();
     }
   }
 
@@ -111,6 +156,7 @@ var NP = (function () {
     var op = state.mode === 'OP';
     blank = op && blank === true;
     var v = parseVob(blank ? '' : $id('chot-np-v').value);
+    state.vobText = blank ? '' : $id('chot-np-v').value; // 0.5.0: which paste this review screen is for (DRAFT)
     var m = $id('chot-np-m');
     if (!blank && (!v.name || !v.dob)) { m.innerHTML = '<span style="color:#b91c1c">The VOB paste needs at least NAME and DOB lines. Copy the whole VOB ' + (op ? 'message from Teams. If there is no VOB yet, click "I have no VOB message yet".' : 'reply from Teams.') + '</span>'; return; }
     // Outpatient has no prescreen: nothing is taken from one, even if one was read before she picked Outpatient.
@@ -198,8 +244,16 @@ var NP = (function () {
       '<div id="chot-np-m" style="margin:10px 0;font-size:14px"></div>' +
       '<button type="button" id="chot-np-back" style="padding:9px 14px;border-radius:8px;border:1px solid #999;background:#fff;cursor:pointer">Back</button> ' +
       (stop ? '' : '<button type="button" id="chot-np-run" style="' + btnCss + '">' + (practiceOn() ? 'Practice run (saves nothing)' : 'Save to LightningStep') + '</button>'));
-    $id('chot-np-back').onclick = function () { paste(state.mode); };
+    $id('chot-np-back').onclick = function () { paste(state.mode, 'back'); };
     wireReferral();
+    // 0.5.0: her changes on this screen are kept. They come back here only for the same VOB paste: a different
+    // paste drops them, so one person's changes never land on another person.
+    var sig = (blank ? 'blank|' : '') + String(state.vobText || '').replace(/\s+/g, ' ').trim();
+    var kx = DRAFT.extra('np');
+    if (kx.sig === sig) {
+      if (kx.ref && !state.ref) { state.ref = kx.ref; wireReferral(); }
+      DRAFT.restore($id('chot-np'), 'np', function (k) { return k.indexOf('chot-npf-') === 0; });
+    } else { DRAFT.forget('np', function (k) { return k.indexOf('chot-npf-') === 0; }); DRAFT.extra('np', { sig: sig, ref: null }); }
     if ($id('chot-np-run')) $id('chot-np-run').onclick = async function () {
       if (state.running || state.checking) return;
       // No VOB: the name is typed on this screen, so the look for an existing record happens now, and again
@@ -216,6 +270,7 @@ var NP = (function () {
         }
       }
       if (dups.length && !($id('chot-np-dupok') && $id('chot-np-dupok').checked)) { $id('chot-np-m').innerHTML = '<span style="color:#b91c1c">Tick the box in the red section first, or close this and open the existing record.</span>'; return; }
+      if (!practiceOn()) DRAFT.extra('np', { saving: true }); // 0.5.0: if the page goes now, she is told to look before picking it up
       run();
     };
   }
@@ -245,7 +300,7 @@ var NP = (function () {
     var showPick = function () {
       if (!state.ref) { pick.innerHTML = ''; return; }
       pick.innerHTML = '<span style="background:#f0fdfa;border:1px solid #0f766e;border-radius:6px;padding:3px 8px">Picked: <b>' + esc(state.ref.label) + '</b></span> <button type="button" id="chot-npf-rsclear" style="' + linkCss + ';font-size:13px">Remove</button>';
-      $id('chot-npf-rsclear').onclick = function () { state.ref = null; showPick(); };
+      $id('chot-npf-rsclear').onclick = function () { state.ref = null; DRAFT.extra('np', { ref: null }); showPick(); };
     };
     var find = async function () {
       var text = q.value.trim();
@@ -258,7 +313,7 @@ var NP = (function () {
       var picks = items.slice(0, 15).map(refPick);
       list.innerHTML = (items.length > 15 ? '<div style="color:#555">The first 15 of ' + items.length + '. Type more to narrow it.</div>' : '') +
         picks.map(function (x, n) { return '<button type="button" data-n="' + n + '" style="display:block;width:100%;text-align:left;margin:2px 0;padding:4px 8px;border:1px solid #cbd5e1;border-radius:6px;background:#fff;cursor:pointer">' + esc(x.label) + '</button>'; }).join('');
-      [].forEach.call(list.querySelectorAll('button[data-n]'), function (b) { b.onclick = function () { state.ref = picks[+b.getAttribute('data-n')]; list.innerHTML = ''; showPick(); }; });
+      [].forEach.call(list.querySelectorAll('button[data-n]'), function (b) { b.onclick = function () { state.ref = picks[+b.getAttribute('data-n')]; DRAFT.extra('np', { ref: state.ref }); list.innerHTML = ''; showPick(); }; });
     };
     go.onclick = find;
     q.onkeydown = function (e) { if (e.key === 'Enter') { e.preventDefault(); find(); } };
@@ -613,12 +668,14 @@ var NP = (function () {
       mark(i, okName, okName ? 'chart opens' : 'check the chart');
       state.running = false;
       sessionStorage.setItem('chot-np-last', JSON.stringify(made));
+      DRAFT.clear('np'); // 0.5.0: done: nothing kept
       $id('chot-np-m').innerHTML = summary(f, D, items, made, false);
       wireCopy($id('chot-np-copy'), $id('chot-np-msg'));
     } catch (e) {
       state.running = false;
       try { if (fr) fr.remove(); } catch (x) {}
       var list = Object.keys(made).map(function (k11) { return k11 + ' ' + made[k11]; }).join(', ');
+      if (!list) DRAFT.extra('np', { saving: false }); // 0.5.0: nothing was made, so the kept typing is still good to use
       if (e && e.practice && !list) {
         // Practice mode: nothing was saved. Show what a real run does next.
         for (var q = i; q < steps.length; q++) { var li = $id('chot-np-s' + q); if (li) { li.style.color = '#b45309'; li.querySelector('span').textContent = q === i ? '(practice: not saved)' : '(practice: not run)'; } }

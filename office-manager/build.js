@@ -31,6 +31,7 @@ const PARTS = [
   'tools/new-letter.js',
   // LightningStep: the button bar and Help, then one part per button
   'core/button-bar-and-help.js',
+  'core/drafts.js',
   'core/copy-button.js',
   'tools/roi.js',
   'tools/new-patient.js',

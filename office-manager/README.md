@@ -14,6 +14,8 @@ office-manager/
     shared/                       parts with no page, used by several buttons (tested in tests/)
     tools/                        one part per button
   tests/rules.test.js             node tests for the shared parts (made-up data only)
+  tests/mock_attendance.py        Playwright practice test of Attendance against a fake LightningStep
+  tests/mock_discharge.py         Playwright practice test of Discharge a patient and the kept typing (0.5.0)
   docs/CHANGES.md                 what changed in each version
 ```
 
@@ -22,6 +24,7 @@ office-manager/
 | `src/core/header.js` | The Tampermonkey header (`@version`, `@updateURL`), `VERSION`, the Help training map (`CLIPS`, `CLIP_WHERE`) |
 | `src/core/practice-mode.js` | Practice mode: the one guard every save goes through (`chotFetch`, `press`, `guardOpen`), the read-only list (`READ_ONLY_POST`) |
 | `src/core/button-bar-and-help.js` | Opens `lightningStep()`: the button bar (which buttons show on which page) and the Help box |
+| `src/core/drafts.js` | Kept typing (0.5.0): what she types in a box is kept in this browser tab (12 hours) until it is saved, comes back with a yellow note and "Clear it and start over", and leaving the page asks first |
 | `src/core/copy-button.js` | The Copy button under "Message for the VOB chat" |
 | `src/core/start.js` | Closes `lightningStep()`, hands the shared parts to the node tests, starts the right side (LightningStep or SharePoint) |
 | `src/shared/basics-and-dates.js` | Name case, dates, 12-hour time, "has the hidden frame left the page" |
@@ -38,7 +41,7 @@ office-manager/
 | `src/tools/insurance.js` | **Insurance**: a changed insurance, from the newest VOB |
 | `src/tools/verify-insurance.js` | **Verify insurance**: marks a Pending insurance Verified when the VOB is done |
 | `src/tools/emergency-contact.js` | **Emergency contact**: adds one to the chart |
-| `src/tools/discharge.js` | **Discharge** |
+| `src/tools/discharge.js` | **Discharge a patient** (main row, 0.5.0): pick from today's census, stops, the discharge with LightningStep's review and approval, then every step after it checked |
 | `src/tools/roi.js` | **ROI**: starts LightningStep's own Release of Information |
 | `src/tools/new-letter.js` | **New letter**: the SharePoint side (a fresh copy of the CrossHope letterhead in Word) |
 
@@ -53,7 +56,7 @@ office-manager/
 | Insurance | census, the chart's insurance table | `/payor/create/<inq>/<ep>`, the old insurance's `/payor/<id>/edit` |
 | Verify insurance | the chart's insurance table, the insurance's own page | `/payor/<id>/edit` (status Verified, the verified box, status note, Additional Information, rep, call reference) |
 | Emergency contact | the chart page | `/contact/create/<inq>` |
-| Discharge | census, admissions list, attendance after the date, the chart's Primary insurance | `/admission/<id>/edit` |
+| Discharge a patient | census, admissions list, attendance after the date, notes and assessments after the date (`/dbstaffdoc/getnotes`, `/getassessments`), the chart's Primary insurance; after the save: the admissions list (date, type), the admission's Activity History (the update job), census, upcoming appointments | `/admission/<id>/edit` (Save, Approve change, the approval box, CONFIRM) |
 | ROI | census | `/consent/create/...` (LightningStep's unsigned ROI), then opens it |
 
 Every save goes through `src/core/practice-mode.js`. With practice mode on (Help > Turn practice mode on, per browser), nothing is saved.
@@ -62,7 +65,7 @@ Every save goes through `src/core/practice-mode.js`. With practice mode on (Help
 
 1. Edit the part in `src/`. Never edit `office-manager.user.js` by hand.
 2. For a new version, change `@version` and `VERSION` in `src/core/header.js` (build.js stops if they differ).
-3. `node office-manager/build.js`, then `cd office-manager && npm test`.
+3. `node office-manager/build.js`, then `cd office-manager && npm test`, then `python3 tests/mock_attendance.py` and `python3 tests/mock_discharge.py` (both print VERIFY: PASS).
 4. Test the built file on a **Demo** patient in LightningStep before it goes to `main`: load it in a signed-in tab with `fetch` of the branch's raw file and `eval`, as in the 0.3.0 test.
 5. Add a line to `docs/CHANGES.md`. Push to `main`. Tampermonkey on the office manager's Chrome and Edge picks it up on its next update check, or at once with Tampermonkey > Utilities > Check for userscript updates.
 

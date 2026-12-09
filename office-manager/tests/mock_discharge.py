@@ -63,7 +63,7 @@ def edit_html(adm):
 <div id="review" style="display:none">Please review prior to approving. Census Days. <button type="button" id="apbtn">Approve change</button></div>
 <div id="approveModal" style="display:none"><input type="checkbox" id="approvalYes" style="width:0;height:0;margin:0;padding:0;border:0"><label for="approvalYes">I want the system to update the affected items</label>
 <textarea id="approvalReason"></textarea><button type="button" id="approvalButton">Confirm</button></div>
-<div id="swal" style="display:none"><input class="swal2-input"><button type="button" class="swal2-confirm">Save</button></div>
+<div id="swal" class="swal2-popup" style="display:none"><input type="text" id="finalConfirm" class="modalInputs"><input type="text" class="swal2-input" style="display:none"><button type="button" class="swal2-confirm">Save</button></div>
 <script>
 window.jQuery = function (x) {
   var els = typeof x === 'string' ? [].slice.call(document.querySelectorAll(x)) : [x];
@@ -84,7 +84,7 @@ q('#approvalButton').onclick = function () {
   q('#approveModal').style.display = 'none'; q('#swal').style.display = 'block';
 };
 q('.swal2-confirm').onclick = function () {
-  if (q('.swal2-input').value !== 'CONFIRM') return;
+  if (q('#finalConfirm').value !== 'CONFIRM') return; // as live (9 Dec 2026): the hidden .swal2-input is not the box
   q('[name=approved]').value = '1'; q('[name=approvalreason]').value = q('#approvalReason').value; F.submit();
 };
 </script></body></html>''' % {'adm': adm, 'today': TODAY, 't': opts_t, 'c': opts_c}

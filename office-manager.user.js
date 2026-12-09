@@ -2288,18 +2288,25 @@ var DCH = (function () {
     jq('#approvalReason').val(reason).trigger('input').trigger('change');
     press(okBtn, 'Discharge: confirm the approval box'); seen.approval = true;
     // SweetAlert: type CONFIRM
+    var typed = false;
     for (var k3 = 0; k3 < 30; k3++) {
       await sleep(400);
       if (gone()) return 'left';
-      var inp = one('.swal2-input');
-      if (inp && shown(inp)) {
-        inp.value = 'CONFIRM'; inp.dispatchEvent(new w.Event('input', { bubbles: true })); await sleep(300);
+      // Seen live 9 Dec 2026: the box to type CONFIRM in is LightningStep's own #finalConfirm inside the pop-up; the
+      // pop-up's standard .swal2-input is there but hidden. (Before this fix the tool waited for .swal2-input, never
+      // typed CONFIRM, and ended on "didn't confirm" with nothing saved.)
+      var inp = [one('#finalConfirm'), one('.swal2-input')].concat(all('.swal2-popup input[type="text"]')).filter(function (x) { return x && shown(x); })[0];
+      if (inp) {
+        inp.value = 'CONFIRM';
+        ['input', 'keyup', 'change'].forEach(function (ev) { inp.dispatchEvent(new w.Event(ev, { bubbles: true })); });
+        await sleep(300);
         if (gone()) return 'left';
         var sure = one('.swal2-confirm');
         if (!sure) throw new Error('The CONFIRM box closed before it could be confirmed.');
-        press(sure, 'Discharge: type CONFIRM and save'); break;
+        press(sure, 'Discharge: type CONFIRM and save'); typed = true; break;
       }
     }
+    if (!typed && !gone()) throw new Error('The box to type CONFIRM in didn\'t show.');
     for (var k4 = 0; k4 < 60; k4++) { await sleep(500); if (gone()) return 'left'; }
     // Still on the edit page. The save may have gone through all the same: the admissions list will tell.
     return 'unsure';
@@ -2588,7 +2595,8 @@ var DCH = (function () {
         if (!practiceOn()) DRAFT.extra(dkey, { saving: true });
         press(d.getElementById('btnsubmit'), 'Discharge: save the discharge');
         pressed = true;
-        await approveFlow(w, 'Discharge entered with ' + TOOL + ': ' + rr, function (m) { lg.textContent = m + '...'; }, '/admission/' + P.adm + '/edit', seen);
+        var how = await approveFlow(w, 'Discharge entered with ' + TOOL + ': ' + rr, function (m) { lg.textContent = m + '...'; }, '/admission/' + P.adm + '/edit', seen);
+        if (how === 'unsure') trouble = new Error('LightningStep\'s page was still open after its last step.');
       } catch (e) {
         if (!pressed) {
           // Before Save: nothing was sent.

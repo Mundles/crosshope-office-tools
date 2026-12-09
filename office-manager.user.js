@@ -1229,7 +1229,7 @@ async function pdfText(bytes, inflate) {
         var k = root.__chotDraftKey, el = e.target, s = slot(el);
         // Her typing, a date or time picked, and a box the tool filled for her that tells the page it changed.
         // (0.5.0 test: Chrome sends some date and time changes as script events, so script events count too.)
-        if (!k || !s) return;
+        if (!k || !s || root.__chotDraftFilling) return; // putting kept typing back doesn't count as new typing
         var o = read(k) || { v: {}, x: {} };
         if (String(el.type).toLowerCase() === 'radio') { if (!el.checked) return; o.v[s] = el.value; }
         else o.v[s] = value(el);
@@ -1290,7 +1290,7 @@ async function pdfText(bytes, inflate) {
     }
     function when(key) { var o = read(key); return o ? t12(new Date(o.at).toTimeString().slice(0, 5)) : ''; }
     // The note at the top of a box when typing came back. onClear runs after the kept typing is dropped.
-    function note(root, key, onClear, text) {
+    function note(root, key, onClear, text, canClear) {
       var old = root.querySelector('.chot-draft-note'); if (old) old.remove();
       var d = document.createElement('div');
       d.className = 'chot-draft-note';
@@ -1298,7 +1298,7 @@ async function pdfText(bytes, inflate) {
       d.textContent = (text || 'What you typed here before came back (kept in this tab at ' + when(key) + '). Check it before you save.') + ' ';
       var b = document.createElement('button'); b.type = 'button'; b.textContent = 'Clear it and start over';
       b.style.cssText = 'margin-left:4px;padding:3px 10px;border-radius:6px;border:1px solid #713f12;background:#fff;cursor:pointer';
-      b.onclick = function () { clear(key); d.remove(); if (onClear) onClear(); };
+      b.onclick = function () { if (canClear && !canClear()) { alert('Still working. Please wait until it finishes.'); return; } clear(key); d.remove(); if (onClear) onClear(); };
       d.appendChild(b);
       var head = root.firstElementChild;
       if (head && head.nextSibling) root.insertBefore(d, head.nextSibling); else root.appendChild(d);
@@ -1755,7 +1755,6 @@ var NP = (function () {
         }
       }
       if (dups.length && !($id('chot-np-dupok') && $id('chot-np-dupok').checked)) { $id('chot-np-m').innerHTML = '<span style="color:#b91c1c">Tick the box in the red section first, or close this and open the existing record.</span>'; return; }
-      if (!practiceOn()) DRAFT.extra('np', { saving: true }); // 0.5.0: if the page goes now, she is told to look before picking it up
       run();
     };
   }
@@ -1989,6 +1988,7 @@ var NP = (function () {
     var daysBack = (new Date(CT().date) - new Date(f.adate)) / 864e5;
     if (daysBack < 0 || daysBack > 14) { $id('chot-np-m').innerHTML = '<span style="color:#b91c1c">The admission date must be today or within the last 14 days.</span>'; return; }
     state.running = true;
+    if (!practiceOn()) DRAFT.extra('np', { saving: true }); // 0.5.0: set once the checks above passed; if the page goes now, she is told to look before picking it up
     var steps = ['Inquiry with name, date of birth, gender, phone and address', 'Insurance (' + D.contract.name + ')', 'Admission to ' + progName, 'Allergies'];
     if (f.ecname) steps.push('Emergency contact');
     steps.push('Check that the chart opens');
@@ -2232,7 +2232,7 @@ var DCH = (function () {
     }
     b.style.borderColor = color || '#b45309';
     b.innerHTML = '<div style="display:flex;justify-content:space-between;align-items:center"><b style="font-size:18px">' + esc(title) + '</b><button type="button" id="chot-dc-x" style="font-size:22px;border:0;background:none;cursor:pointer" title="Close">&times;</button></div>' + html;
-    $id('chot-dc-x').onclick = function () { if (state.running) { alert('Still working. Please wait until it finishes.'); return; } b.remove(); };
+    $id('chot-dc-x').onclick = function () { if (state.running || state.checking) { alert('Still working. Please wait until it finishes.'); return; } b.remove(); };
     return b;
   }
   function frame(url, step, names) {
@@ -2320,14 +2320,17 @@ var DCH = (function () {
     if (!row) throw new Error('This patient isn\'t on today\'s CrossHope census, so there\'s no active admission to change.');
     inq = inq || String(row.inquiry_id);
     var adm = await post('/admission/getadmissionsdatatable', { inquiry_id: inq, client_id: cid, profile: 'client', draw: 1 });
-    var cur = (adm.data || []).find(function (a) { return /admitted/i.test(strip(a.status)); });
+    var open = (adm.data || []).filter(function (a) { return /admitted/i.test(strip(a.status)); }), cur = open[0];
     if (!cur) throw new Error('Couldn\'t find an open admission for this patient.');
+    if (open.length > 1) throw new Error('This patient has ' + open.length + ' open admissions in LightningStep. Tell Mendy: he picks which one ends.');
     var nm = String(row.lnamefname || '').split('|');
     // The census can hand the name over all in lower case (seen live, 6 Dec 2026). For the screen it is
     // put in title case. A name that already has both capitals and small letters is left as it was typed.
     var asTyped = function (x) { x = strip(x); return /[a-z]/.test(x) && /[A-Z]/.test(x) ? x : tc(x); };
     var first = asTyped(nm[1]), last = asTyped(nm[0]);
-    return { cid: cid, inq: inq, adm: String(cur.id), program: strip(row.pgmname), payer: strip(row.payor), name: (first + ' ' + last).trim(), short: first + ' ' + last.slice(0, 1).toUpperCase() + '.', since: row.datepgmadmission || '', admDate: String(cur.datetimeadmission || '') };
+    var ad = String(cur.datetimeadmission || ''), m1 = ad.match(/(\d{4})-(\d{2})-(\d{2})/), m2 = ad.match(/(\d{1,2})\/(\d{1,2})\/(\d{4})/);
+    var admIso = m1 ? m1[1] + '-' + m1[2] + '-' + m1[3] : m2 ? m2[3] + '-' + ('0' + m2[1]).slice(-2) + '-' + ('0' + m2[2]).slice(-2) : '';
+    return { cid: cid, inq: inq, adm: String(cur.id), admIso: admIso, first: strip(nm[1]).toLowerCase(), last: strip(nm[0]).toLowerCase(), program: strip(row.pgmname), payer: strip(row.payor), name: (first + ' ' + last).trim(), short: first + ' ' + last.slice(0, 1).toUpperCase() + '.', since: row.datepgmadmission || '', admDate: String(cur.datetimeadmission || '') };
   }
 
   // 0.5.0: after the discharge, is the patient off the census? A discharge for an earlier day drops the days after
@@ -2350,9 +2353,10 @@ var DCH = (function () {
   // a job that drops the census days after the date, takes them off future group events and turns auto-charge off
   // (seen live 26 Oct and 17 Nov 2026: "Starting/Finished job for admission changes", "Is Auto Charge updated from:
   // 1 to: 0"). Only counts are read here, before and after the save, so an older job on the same admission can't count.
+  // Every row: the list pages when asked (seen 9 Dec 2026), so the read asks for all of them.
   async function history(adm) {
     try {
-      var r = await chotFetch('/activity/datatable/admissions/' + encodeURIComponent(adm), { credentials: 'same-origin', headers: { 'X-Requested-With': 'XMLHttpRequest', 'Accept': 'application/json' } });
+      var r = await chotFetch('/activity/datatable/admissions/' + encodeURIComponent(adm) + '?start=0&length=5000', { credentials: 'same-origin', headers: { 'X-Requested-With': 'XMLHttpRequest', 'Accept': 'application/json' } });
       if (!r.ok) return null;
       // Seen live 9 Dec 2026: JSON { data: [{ id, description, ... }] }, descriptions with <b> tags around the values.
       var raw = await r.text(), t = raw;
@@ -2362,17 +2366,17 @@ var DCH = (function () {
       return { finished: c(/Finished job for admission changes/gi), started: c(/Starting job for admission changes/gi), autocharge: c(/Is Auto Charge updated from:?\s*1 to:?\s*0/gi) };
     } catch (e) { return null; }
   }
-  async function jobStep(P, before, approval) {
-    if (!before) return ['info', 'Activity History: couldn\'t be read before the save, so the update job wasn\'t checked. Look at the admission\'s Activity History.'];
+  async function jobStep(P, before, expect) {
+    if (!before) return [expect ? 'warn' : 'info', 'Activity History: couldn\'t be read before the save, so the update job wasn\'t checked. Look at the admission\'s Activity History.'];
     var h = null;
-    for (var n = 0; n < (approval ? 8 : 1); n++) { // a discharge for today has no job to wait for
+    for (var n = 0; n < (expect ? 8 : 1); n++) { // a discharge for today has no job to wait for
       if (n) await sleep(3000);
       h = await history(P.adm);
       if (h && h.finished > before.finished) break;
     }
     var off = h && h.autocharge > before.autocharge ? ' Auto-charge was turned off.' : '';
     if (h && h.finished > before.finished) return ['ok', 'Activity History: LightningStep finished its update job (census days, charges, group events).' + off];
-    if (!approval) return ['info', 'Activity History: no update job was needed (a discharge for today has no later days to drop).' + off];
+    if (!expect) return ['info', 'Activity History: no update job was needed (a discharge for today has no later days to drop).' + off];
     if (h && h.started > before.started) return ['warn', 'Activity History: LightningStep started its update job but it hasn\'t finished yet. Look again in a few minutes. If it never finishes, tell Mendy.'];
     return ['warn', 'Activity History: the update job for the change doesn\'t show yet. Look at the admission\'s Activity History in a few minutes. If it isn\'t there, tell Mendy.'];
   }
@@ -2395,7 +2399,9 @@ var DCH = (function () {
     var a = await post('/dbstaffdoc/getnotes', q), b = await post('/dbstaffdoc/getassessments', q);
     if (!a || !Array.isArray(a.data) || !b || !Array.isArray(b.data)) throw new Error('The documents list couldn\'t be read.');
     a.data.concat(b.data).forEach(function (r) {
-      if (String(r.client_id || P.cid) !== String(P.cid)) return;
+      if (r.client_id == null || String(r.client_id) === '') throw new Error('The documents list didn\'t say whose notes they are.');
+      if (String(r.client_id) !== String(P.cid)) return;
+      if (/discharg|aftercare|after-care|d\/c\b/i.test(strip(r.notename || r.assessname))) return; // written after they leave, on purpose
       out.push(strip(r.notename || r.assessname || 'A document') + ' (' + strip(r.datedoc) + (strip(r.dss) === 'No' ? ', not signed' : '') + (r.staffname ? ', ' + strip(r.staffname) : '') + ')');
     });
     return out;
@@ -2437,9 +2443,10 @@ var DCH = (function () {
   // (PHP, IOP and Outpatient), then the same discharge as before. On a chart, that chart's patient is picked first.
   var fromPicker = false;
   function backLink() { return fromPicker ? '<div style="margin-top:12px"><button type="button" id="chot-dc-back" style="background:none;border:0;padding:0;color:#b91c1c;text-decoration:underline;cursor:pointer;font-size:14px">Pick a different patient</button></div>' : ''; }
-  function wireBack() { var b = $id('chot-dc-back'); if (b) b.onclick = function () { if (!state.running) openPicker(true); }; }
+  function wireBack() { var b = $id('chot-dc-back'); if (b) b.onclick = function () { if (!state.running && !state.checking) openPicker(true); }; }
   async function openPicker(again) {
-    if (state.running) { alert('Still working. Please wait until it finishes.'); return; }
+    if (state.running || state.checking) { alert('Still working. Please wait until it finishes.'); return; }
+    if ($id('chot-dc')) $id('chot-dc').__chotDraftKey = ''; // the picker keeps nothing, so leaving the page doesn't ask
     fromPicker = true;
     box('Discharge a patient', '<div style="margin:8px 0 6px;color:#333;font-size:14px">Type the patient\'s name, then click the right patient. The next screen asks why and when they left. Nothing is saved until you check it and click Check and discharge.</div>' +
       '<input id="chot-dc-q" placeholder="Patient name" autocomplete="off" data-nodraft style="width:100%;box-sizing:border-box;font-size:17px;padding:10px;border:2px solid #999;border-radius:8px">' +
@@ -2493,7 +2500,7 @@ var DCH = (function () {
     psych: { label: 'Went to a psychiatric hospital', type: '5', code: '65' }
   };
   async function openDischarge(pick) {
-    if (state.running) { alert('Still working. Please wait until it finishes.'); return; }
+    if (state.running || state.checking) { alert('Still working. Please wait until it finishes.'); return; }
     var P;
     box('Discharge', '<p>Loading...</p>', '#b91c1c');
     try { P = await patient(pick); } catch (e) { box('Discharge', '<p style="color:#b91c1c">' + esc(e.message) + '</p>' + backLink(), '#b91c1c'); wireBack(); return; }
@@ -2515,31 +2522,51 @@ var DCH = (function () {
     var was = DRAFT.extra(dkey);
     if (DRAFT.restore(bx, dkey) || was.saving) {
       DRAFT.note(bx, dkey, function () { openDischarge({ cid: P.cid, inq: P.inq }); },
-        was.saving ? 'This discharge was being saved when the box closed or the page changed. Look at the Admissions tab first: it may be done already. What you typed is below.' : null);
+        was.saving ? 'This discharge was being saved when the box closed or the page changed. Look at the Admissions tab first: it may be done already. What you typed is below.' : null,
+        function () { return !state.running && !state.checking; });
       DRAFT.extra(dkey, { saving: false });
     }
-    $id('chot-dc-go').onclick = async function () {
+    var go = $id('chot-dc-go'), lg = $id('chot-dc-log');
+    go.onclick = async function () {
+      // 0.5.0 review: one run at a time, and a run belongs to this box. A second click does nothing; closing the box,
+      // "Pick a different patient" and "Clear it" wait while the checks run; a run whose box is gone stops.
+      if (state.running || state.checking) return;
       var why = (document.querySelector('input[name=chot-dc-why]:checked') || {}).value;
       var dd = $id('chot-dc-d').value, tt = $id('chot-dc-t').value, rr = $id('chot-dc-r').value.trim();
-      var lg = $id('chot-dc-log');
       if (!why || !dd || !tt || rr.length < 5) { lg.innerHTML = '<span style="color:#b91c1c">Pick a reason, the date and time, and write what happened.</span>'; return; }
       if (dd > CT().date) { lg.innerHTML = '<span style="color:#b91c1c">The date can\'t be in the future.</span>'; return; }
-      // look for attendance after the discharge date
-      lg.textContent = 'Checking attendance after ' + mdy(dd) + '...';
-      var later = [];
+      if (P.admIso && dd < P.admIso) { lg.innerHTML = '<span style="color:#b91c1c">That date is before the admission (' + esc(mdy(P.admIso)) + '). Check the date.</span>'; return; }
       var dt = new Date(dd + 'T12:00:00');
       if ((new Date(CT().date + 'T12:00:00') - dt) / 864e5 > 31) { lg.innerHTML = '<span style="color:#b91c1c">That date is more than a month ago. Ask Mendy before discharging this far back.</span>'; return; }
+      var token = state.token = (state.token || 0) + 1;
+      var alive = function () { return state.token === token && document.body.contains(go); };
+      var stop = function (html) { state.checking = false; if (alive()) { go.disabled = false; lg.innerHTML = html; } };
+      state.checking = true; go.disabled = true;
+      // attendance on any day after the discharge date (the Attendance page's list: "Last, First")
+      lg.textContent = 'Checking attendance after ' + mdy(dd) + '...';
+      var later = [];
+      var same = function (r) {
+        var parts = strip(r.name).toLowerCase().split(','), last = (parts[0] || '').trim(), first = (parts[1] || '').trim().split(/\s+/)[0] || '';
+        return !!last && last === P.last && !!first && first === P.first.split(/\s+/)[0];
+      };
       for (var i = 1; i <= 31; i++) {
         var x = new Date(dt.getTime() + i * 864e5); var iso = x.toISOString().slice(0, 10); if (iso > CT().date) break;
-        try { var a = await post('/attendance/attendeddatatable', { location_id: 21, datechosen: iso, service_id: 0, draw: 1, start: 0, length: 1000 }); if ((a.data || []).some(function (r) { return strip(r.name).toLowerCase().indexOf(P.name.split(' ').slice(-1)[0].toLowerCase()) > -1 && strip(r.name).toLowerCase().indexOf(P.name.split(' ')[0].toLowerCase()) > -1; })) later.push(mdy(iso)); } catch (e) {}
+        var a = null;
+        try { a = await post('/attendance/attendeddatatable', { location_id: 21, datechosen: iso, service_id: 0, draw: 1, start: 0, length: 1000 }); } catch (e) {}
+        if (!alive()) { state.checking = false; return; }
+        if (!a || !Array.isArray(a.data)) { stop('<span style="color:#b91c1c">Stopped. Nothing was saved. The attendance for ' + mdy(iso) + ' couldn\'t be read. Try again, or tell Mendy.</span>'); return; }
+        if (a.data.some(same)) later.push(mdy(iso));
       }
-      if (later.length) { lg.innerHTML = '<span style="color:#b91c1c">Stopped. ' + esc(P.short) + ' has attendance marked after the discharge date (' + later.join(', ') + '). Check the date, or ask Mendy.</span>'; return; }
+      if (later.length) { stop('<span style="color:#b91c1c">Stopped. Nothing was saved. ' + esc(P.short) + ' has attendance marked after the discharge date (' + later.join(', ') + '). Check the date, or ask Mendy.</span>'); return; }
       lg.textContent = 'Checking notes after ' + mdy(dd) + '...';
       var docs;
-      try { docs = await docsAfter(P, dd); } catch (e) { lg.innerHTML = '<span style="color:#b91c1c">Stopped. ' + esc(e.message) + ' Nothing was saved. Try again, or tell Mendy.</span>'; return; }
-      if (docs.length) { lg.innerHTML = '<div style="background:#fef2f2;border:2px solid #b91c1c;border-radius:8px;padding:10px"><b>Stopped. Nothing was saved.</b> ' + esc(P.short) + ' has ' + docs.length + ' note' + (docs.length > 1 ? 's' : '') + ' dated after ' + mdy(dd) + ':<ul style="margin:6px 0 6px 18px;padding:0">' + docs.slice(0, 8).map(function (x) { return '<li>' + esc(x) + '</li>'; }).join('') + '</ul>Check the date. If the date is right, those notes must be retired first (Connie marks them Entered in Error). Tell Mendy.</div>'; return; }
-      if (!confirm((practiceOn() ? 'PRACTICE RUN. Nothing will be saved.\n\n' : '') + 'Discharge ' + P.name + ' on ' + mdy(dd) + ' at ' + t12(tt) + ' (' + DC[why].label + ')? This can\'t be undone here.')) return;
-      state.running = true; $id('chot-dc-go').disabled = true;
+      try { docs = await docsAfter(P, dd); } catch (e) { stop('<span style="color:#b91c1c">Stopped. Nothing was saved. ' + esc(e.message) + ' Try again, or tell Mendy.</span>'); return; }
+      if (!alive()) { state.checking = false; return; }
+      if (docs.length) { stop('<div style="background:#fef2f2;border:2px solid #b91c1c;border-radius:8px;padding:10px"><b>Stopped. Nothing was saved.</b> ' + esc(P.short) + ' has ' + docs.length + ' note' + (docs.length > 1 ? 's' : '') + ' dated after ' + mdy(dd) + ':<ul style="margin:6px 0 6px 18px;padding:0">' + docs.slice(0, 8).map(function (x) { return '<li>' + esc(x) + '</li>'; }).join('') + '</ul>Check the date. If the date is right, tell Mendy: those notes may need to be retired first (Connie marks them Entered in Error).</div>'); return; }
+      var yes = confirm((practiceOn() ? 'PRACTICE RUN. Nothing will be saved.\n\n' : '') + 'Discharge ' + P.name + ' on ' + mdy(dd) + ' at ' + t12(tt) + ' (' + DC[why].label + ')? This can\'t be undone here.');
+      if (!alive()) { state.checking = false; return; } // the box changed while the question was up: nothing is saved
+      if (!yes) { stop(''); return; }
+      state.running = true; state.checking = false; go.disabled = true;
       // `pressed` turns true the moment LightningStep's Save has really been clicked. From then on the discharge
       // may have gone through whatever happens next, so nothing is said until the admissions list has been read.
       var fr, pressed = false, trouble = null, seen = { approval: false }, hist0 = null;
@@ -2571,11 +2598,11 @@ var DCH = (function () {
             // TODO(live): confirm that opening /admission/<id>/edit, picking Discharged and filling the fields
             // WITHOUT clicking Save changes nothing in LightningStep (no row in the admission's Activity History).
             // Until that is checked, practise Discharge on a Demo patient only.
-            $id('chot-dc-go').disabled = false;
+            go.disabled = false;
             lg.innerHTML = '<div style="background:#fffbeb;border:2px solid #d97706;border-radius:8px;padding:10px"><b>Practice run finished. Nothing was saved.</b> ' + esc(P.short) + ' is still admitted.<br>A real run saves the discharge for ' + mdy(dd) + ' at ' + esc(t12(tt)) + ' (' + esc(DC[why].label) + ').</div>';
             return;
           }
-          DRAFT.extra(dkey, { saving: false }); $id('chot-dc-go').disabled = false;
+          DRAFT.extra(dkey, { saving: false }); go.disabled = false;
           lg.innerHTML = '<div style="background:#fef2f2;border:2px solid #b91c1c;border-radius:8px;padding:10px"><b>Stopped. Nothing was saved.</b> ' + esc(e.message) + '<br>What you typed is kept. Check the Admissions tab before trying again.</div>';
           return;
         }
@@ -2606,9 +2633,9 @@ var DCH = (function () {
       DRAFT.clear(dkey);
       lg.textContent = 'Discharged. Checking every step after it (this takes up to a minute)...';
       var steps = [['ok', 'Admission ' + P.adm + ' saved as Discharged: ' + mdy(dd) + ' at ' + t12(tt) + ' (' + DC[why].label + ').']];
-      steps.push(['ok', pressed && trouble ? 'LightningStep\'s own steps ended with a hiccup, but its admissions list shows the discharge.' : seen.approval ? 'LightningStep\'s steps went through: Save, Approve change, the approval box and CONFIRM.' : 'LightningStep took the Save (no review step was needed).']);
+      steps.push(pressed && trouble ? ['warn', 'LightningStep\'s own steps ended with a hiccup (' + String(trouble.message || trouble).slice(0, 120) + '), but its admissions list shows the discharge. Open the admission and look.'] : seen.approval ? ['ok', 'LightningStep\'s steps went through: Save, Approve change, the approval box and CONFIRM.'] : ['ok', 'LightningStep took the Save (no review step was needed).']);
       steps.push(rowStep(arow, dd, why));
-      steps.push(await jobStep(P, hist0, seen.approval));
+      steps.push(await jobStep(P, hist0, dd < CT().date));
       steps.push(await censusStep(P, dd));
       steps.push(await calendarStep(P));
       steps.push(['info', 'If ' + P.short + ' lives at Unity Living, tell Jason the discharge date.']);
@@ -3037,7 +3064,7 @@ var INS = (function () {
     var mine = function (k) { return k.indexOf('chot-insf-') === 0 || k === 'name:chot-ins-old'; };
     if (kx.sig === sig) { if (DRAFT.restore($id('chot-ins'), key, mine) && $id('chot-insf-last') && DRAFT.read(key).v['chot-insf-last']) lastTyped = true; }
     else { DRAFT.forget(key, mine); DRAFT.extra(key, { sig: sig }); }
-    if ($id('chot-ins-run')) $id('chot-ins-run').onclick = function () { if (!practiceOn()) DRAFT.extra(key, { saving: true }); run(P, v, c, old); };
+    if ($id('chot-ins-run')) $id('chot-ins-run').onclick = function () { run(P, v, c, old); };
   }
 
   // ----- the run -----
@@ -3053,6 +3080,7 @@ var INS = (function () {
     if (ended && !/^\d{4}-\d{2}-\d{2}$/.test(f.last)) { say('Fill in the last day of the old insurance.'); return; }
     if (f.ver && !f.result) { say('Write one line in "Verification result".'); return; }
     state.running = true; $id('chot-ins-run').disabled = true;
+    if (!practiceOn()) DRAFT.extra('ins|' + P.ctx.clientId, { saving: true }); // 0.5.0: set only once the checks above passed
     var verUs = f.ver ? usDate(f.ver) : '';
     var steps = ['New insurance: ' + c.name + ', Primary, ' + (f.ver ? 'verified ' + verUs : 'not verified')];
     if (ended) steps.push('Old insurance: ' + old.name + ', last day ' + usDate(f.last) + ', not active');

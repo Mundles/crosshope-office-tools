@@ -19,7 +19,17 @@ Kept typing in every typing box (new `src/core/drafts.js`)
 
 Practice mode: the two Staff Documentation lists are on the read-only list.
 
-Practice test `tests/mock_discharge.py` (made-up people): picker, chart patient first, kept typing after close, leave-page question, the note stop, the attendance stop, practice mode, a late discharge (fields posted, approval path, every step), a same-day discharge (no review, census marked, a left appointment shown amber), kept typing in Emergency contact, Verify insurance (per chart), Insurance and New patient (after a reload).
+Fixed after a fresh-eyes review (same day, before release)
+- A double click on "Check and discharge" could save the discharge twice; a run kept going after the box closed or she picked another patient. Now one run at a time, tied to its box: a second click does nothing, closing or going back waits while the checks run, and a run whose box is gone stops before the question and saves nothing.
+- A past-date discharge whose update job can't be confirmed is amber, not green. A hiccup in LightningStep's own steps is amber.
+- A failed attendance read stops (it counted as "no attendance"). Names match exactly on last and first name (was a part match).
+- The notes check skips rows for other patients and stops if a row doesn't say whose it is. Discharge Summary and aftercare notes don't stop it.
+- The date can't be before the admission. Two open admissions stop it (tell Mendy).
+- Insurance and New patient set "was being saved" only once the save really starts (a missing field no longer leaves a false warning).
+- Putting kept typing back no longer rewrites the draft (the "kept at" time and the 12-hour limit stay right). The picker screen doesn't ask before leaving. "Clear it" waits while a discharge runs.
+- Activity History: descriptions are read with their tags removed, and every row is asked for (the list pages when asked).
+
+Practice test `tests/mock_discharge.py` (made-up people): a double click, closing the box during the checks, a box that goes away during the checks, a save that doesn't take (red, typing kept, warning on reopen), a missing update job (amber), a date before the admission, another patient's note and a discharge summary, no writes of any kind in practice mode; picker, chart patient first, kept typing after close, leave-page question, the note stop, the attendance stop, practice mode, a late discharge (fields posted, approval path, every step), a same-day discharge (no review, census marked, a left appointment shown amber), kept typing in Emergency contact, Verify insurance (per chart), Insurance and New patient (after a reload).
 
 ## 0.4.2 (9 Dec 2026): Attendance reads LightningStep again before every Check in and Undo
 

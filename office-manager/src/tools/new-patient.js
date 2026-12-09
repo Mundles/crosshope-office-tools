@@ -270,7 +270,6 @@ var NP = (function () {
         }
       }
       if (dups.length && !($id('chot-np-dupok') && $id('chot-np-dupok').checked)) { $id('chot-np-m').innerHTML = '<span style="color:#b91c1c">Tick the box in the red section first, or close this and open the existing record.</span>'; return; }
-      if (!practiceOn()) DRAFT.extra('np', { saving: true }); // 0.5.0: if the page goes now, she is told to look before picking it up
       run();
     };
   }
@@ -504,6 +503,7 @@ var NP = (function () {
     var daysBack = (new Date(CT().date) - new Date(f.adate)) / 864e5;
     if (daysBack < 0 || daysBack > 14) { $id('chot-np-m').innerHTML = '<span style="color:#b91c1c">The admission date must be today or within the last 14 days.</span>'; return; }
     state.running = true;
+    if (!practiceOn()) DRAFT.extra('np', { saving: true }); // 0.5.0: set once the checks above passed; if the page goes now, she is told to look before picking it up
     var steps = ['Inquiry with name, date of birth, gender, phone and address', 'Insurance (' + D.contract.name + ')', 'Admission to ' + progName, 'Allergies'];
     if (f.ecname) steps.push('Emergency contact');
     steps.push('Check that the chart opens');

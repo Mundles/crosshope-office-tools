@@ -153,7 +153,7 @@ var INS = (function () {
     var mine = function (k) { return k.indexOf('chot-insf-') === 0 || k === 'name:chot-ins-old'; };
     if (kx.sig === sig) { if (DRAFT.restore($id('chot-ins'), key, mine) && $id('chot-insf-last') && DRAFT.read(key).v['chot-insf-last']) lastTyped = true; }
     else { DRAFT.forget(key, mine); DRAFT.extra(key, { sig: sig }); }
-    if ($id('chot-ins-run')) $id('chot-ins-run').onclick = function () { if (!practiceOn()) DRAFT.extra(key, { saving: true }); run(P, v, c, old); };
+    if ($id('chot-ins-run')) $id('chot-ins-run').onclick = function () { run(P, v, c, old); };
   }
 
   // ----- the run -----
@@ -169,6 +169,7 @@ var INS = (function () {
     if (ended && !/^\d{4}-\d{2}-\d{2}$/.test(f.last)) { say('Fill in the last day of the old insurance.'); return; }
     if (f.ver && !f.result) { say('Write one line in "Verification result".'); return; }
     state.running = true; $id('chot-ins-run').disabled = true;
+    if (!practiceOn()) DRAFT.extra('ins|' + P.ctx.clientId, { saving: true }); // 0.5.0: set only once the checks above passed
     var verUs = f.ver ? usDate(f.ver) : '';
     var steps = ['New insurance: ' + c.name + ', Primary, ' + (f.ver ? 'verified ' + verUs : 'not verified')];
     if (ended) steps.push('Old insurance: ' + old.name + ', last day ' + usDate(f.last) + ', not active');

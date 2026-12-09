@@ -19,10 +19,11 @@ TMRW = (NOW + timedelta(days=1)).strftime('%Y-%m-%d')
 MDY = lambda iso: '%s/%s/%s' % (iso[5:7], iso[8:10], iso[:4])
 TYPES = {'1': 'Successful', '2': 'Other Than Successful', '3': 'Against Staff Advice', '4': 'At Staff Request', '5': 'Transfer to Different Level of Care', '6': 'Pending Review'}
 # Made-up people on today's census: client id -> (last, first, program)
-PEOPLE = {21: ('practice', 'pat', 'IOP. 1'), 22: ('sample', 'bea', 'PHP.'), 23: ('example', 'eve', 'IOP. 1')}
+PEOPLE = {21: ('practice', 'pat', 'IOP. 1'), 22: ('sample', 'bea', 'PHP.'), 23: ('example', 'eve', 'IOP. 1'), 24: ('trial', 'tom', 'IOP. 1'), 99: ('other', 'otto', 'IOP. 1')}
 S = {
-    'census': {21: {'isdc': 0}, 22: {'isdc': 0}, 23: {'isdc': 0}},
-    'adm': {21: {'status': 'Admitted'}, 22: {'status': 'Admitted'}, 23: {'status': 'Admitted'}},
+    'census': {21: {'isdc': 0}, 22: {'isdc': 0}, 23: {'isdc': 0}, 24: {'isdc': 0}},
+    'adm': {21: {'status': 'Admitted'}, 22: {'status': 'Admitted'}, 23: {'status': 'Admitted'}, 24: {'status': 'Admitted'}},
+    'fail_save': set(), 'no_job': set(), 'leak': False,
     'activity': {5021: ['Finished job for admission changes'], 5022: []},  # an older job on Pat's admission
     'att': {},   # date -> ['Last, First']
     'docs': {},  # client id -> [{datedoc iso, notename}]
@@ -114,9 +115,10 @@ def handle(route, req):
         return J({'data': [{'name': n, 'programname': 'IOP. 1', 'unenrollbutton': "<button value='1'>-</button>"} for n in S['att'].get(prm.get('datechosen'), [])]})
     if path in ('/dbstaffdoc/getnotes', '/dbstaffdoc/getassessments'):
         cid = int(prm.get('client_id', 0)); a, b = prm.get('datestart', ''), prm.get('dateend', '')
-        rows = [d for d in S['docs'].get(cid, []) if a <= d['datedoc'] <= b and (d.get('kind', 'note') == 'note') == (path.endswith('getnotes'))]
+        # With 'leak' on, the list ignores client_id (the script must filter by itself).
+        rows = [(c2, d) for c2, ds in S['docs'].items() if S['leak'] or c2 == cid for d in ds if a <= d['datedoc'] <= b and (d.get('kind', 'note') == 'note') == (path.endswith('getnotes'))]
         key = 'notename' if path.endswith('getnotes') else 'assessname'
-        return J({'data': [{'client_id': str(cid), key: d['name'], 'datedoc': MDY(d['datedoc']) if key == 'notename' else d['datedoc'], 'dss': 'No', 'staffname': 'Taute, Connie'} for d in rows]})
+        return J({'data': [{'client_id': str(c2), key: d['name'], 'datedoc': MDY(d['datedoc']) if key == 'notename' else d['datedoc'], 'dss': 'No', 'staffname': 'Taute, Connie'} for c2, d in rows]})
     m = re.match(r'^/activity/datatable/admissions/(\d+)$', path)
     if m: return J({'draw': 0, 'recordsTotal': 1, 'data': [{'id': i, 'description': x} for i, x in enumerate(S['activity'].get(int(m.group(1)), []))]})
     m = re.match(r'^/api/v1/inquiries/(\d+)/appointments$', path)
@@ -128,9 +130,9 @@ def handle(route, req):
     m = re.match(r'^/admission/(\d+)$', path)
     if m and req.method == 'POST':
         adm = int(m.group(1)); cid = adm - 5000; S['posts'].append((adm, prm))
-        if prm.get('status') == 'Discharged':
+        if prm.get('status') == 'Discharged' and cid not in S['fail_save']:
             S['adm'][cid] = {'status': 'Discharged', 'date': prm.get('datedischarge'), 'time': prm.get('timedischarge'), 'type': prm.get('dctype_id'), 'code': prm.get('dcstatuscode')}
-            if prm.get('approved') == '1':
+            if prm.get('approved') == '1' and cid not in S['no_job']:
                 S['activity'].setdefault(adm, []).extend(['Starting job for admission changes', 'Is Auto Charge updated from: <b>1</b> to: <b>0</b>', 'Finished job for admission changes'])
             if prm.get('datedischarge', '') < TODAY: S['census'].pop(cid, None)
             elif cid in S['census']: S['census'][cid]['isdc'] = 1
@@ -182,11 +184,13 @@ def run():
         R['beforeunload'] = pg.evaluate('() => { var e = new Event("beforeunload", { cancelable: true }); window.dispatchEvent(e); return e.defaultPrevented; }')
         if not R['beforeunload']: bad.append('leaving the page with kept typing did not ask first')
         # 4. A note dated after the discharge date stops it, before anything is saved.
-        S['docs'][21] = [{'datedoc': TODAY, 'name': 'IOP (Cross Hope by Restaura)'}]
+        S['docs'][21] = [{'datedoc': TODAY, 'name': 'IOP (Cross Hope by Restaura)'}, {'datedoc': TODAY, 'name': 'Discharge Summary'}]
+        S['docs'][99] = [{'datedoc': TODAY, 'name': 'Somebody else\'s note'}]; S['leak'] = True
         n = posts(); txt = go_wait(['Stopped', 'Done', 'discharged'])
         R['docs_stop'] = txt
-        if posts() != n or 'note' not in txt.lower() or 'Stopped' not in txt: bad.append('a note after the date did not stop it: %r' % txt)
-        S['docs'][21] = []
+        if posts() != n or 'has 1 note' not in txt or 'Stopped' not in txt: bad.append('a note after the date did not stop it (or the count is wrong): %r' % txt)
+        if 'Somebody else' in txt or 'Discharge Summary' in txt: bad.append('another patient\'s note or a discharge summary was listed: %r' % txt)
+        S['docs'][21] = [{'datedoc': TODAY, 'name': 'Discharge Summary'}]
         # 5. Attendance after the date stops it too.
         S['att'][TODAY] = ['Practice, Pat']
         n = posts(); txt = go_wait(['Stopped', 'Done'])
@@ -195,7 +199,10 @@ def run():
         S['att'][TODAY] = []
         # 6. Practice mode: everything is checked, nothing is saved, and the kept typing isn't marked as saving.
         pg.evaluate('() => localStorage.setItem("chot-practice", "1")')
-        n = posts(); txt = go_wait(['Practice run finished', 'Stopped'])
+        n = posts(); c0 = len(S['calls']); txt = go_wait(['Practice run finished', 'Stopped'])
+        reads = ('/home/census', '/admission/getadmissionsdatatable', '/attendance/attendeddatatable', '/dbstaffdoc/getnotes', '/dbstaffdoc/getassessments')
+        R['practice_writes'] = [c for c in S['calls'][c0:] if c[0] != 'GET' and c[1] not in reads]
+        if R['practice_writes']: bad.append('practice mode sent writes: %s' % R['practice_writes'])
         R['practice'] = txt
         if posts() != n or 'Practice run finished' not in txt: bad.append('practice mode: %r, posts %d' % (txt, posts() - n))
         saving = pg.evaluate('() => (JSON.parse(sessionStorage.getItem("chot-draft|dc|21") || "{}").x || {}).saving')
@@ -229,6 +236,43 @@ def run():
         if p.get('approved') != '0' or p.get('dctype_id') != '1' or p.get('dcstatuscode') != '01' or p.get('datedischarge') != TODAY: bad.append('same-day post: %s' % {k: p.get(k) for k in ('approved', 'dctype_id', 'dcstatuscode', 'datedischarge')})
         for w in ('need a look', 'no review step was needed', 'marked discharged', '1 appointment still on the calendar', 'Tell Mendy'):
             if w not in txt: bad.append('same-day result is missing %r' % w)
+        # 8b. Tom: a date before the admission stops; closing the box during the checks is refused; a box that goes
+        # away during the checks saves nothing and leaves nothing stuck; a failed save keeps the typing and warns
+        # when the box opens again; a double click saves once; a missing update job shows amber.
+        load('https://chtc.lightningstep.com/home')
+        pick('tom')
+        pg.check('input[name=chot-dc-why][value=staff]'); pg.fill('#chot-dc-t', '20:00'); pg.fill('#chot-dc-r', 'TEST staff discharged him')
+        pg.fill('#chot-dc-d', '2026-10-31'); pg.click('#chot-dc-go'); pg.wait_for_timeout(400)
+        R['before_adm'] = log()
+        if 'before the admission' not in R['before_adm']: bad.append('a date before the admission did not stop: %r' % R['before_adm'])
+        pg.fill('#chot-dc-d', YDAY)
+        S['att'][TODAY] = ['Trial, Tom']; dialogs.clear()
+        pg.evaluate('() => { document.getElementById("chot-dc-go").onclick(); document.getElementById("chot-dc-x").click(); }')
+        pg.wait_for_function('() => /Stopped/.test(document.getElementById("chot-dc-log").innerText)', timeout=30000)
+        R['x_refused'] = [d for d in dialogs]
+        if not any('Still working' in d for d in dialogs) or not pg.query_selector('#chot-dc'): bad.append('closing the box during the checks was not refused: %s' % dialogs)
+        S['att'][TODAY] = []; dialogs.clear(); n = posts()
+        pg.evaluate('() => { document.getElementById("chot-dc-go").onclick(); document.getElementById("chot-dc").remove(); }')
+        pg.wait_for_timeout(4000)
+        R['box_gone'] = (posts() - n, dialogs[:])
+        if posts() != n or any('Discharge Tom' in d for d in dialogs): bad.append('a run whose box was removed still asked or saved: %s' % (R['box_gone'],))
+        pick('tom')
+        if 'Still working' in ' '.join(dialogs): bad.append('the tool stayed stuck after the box went away')
+        S['fail_save'].add(24); n = posts()
+        txt = go_wait(['fully discharged', 'need a look', 'didn\'t confirm', 'Stopped'], 90000)
+        R['fail_save'] = txt
+        if 'didn\'t confirm' not in txt or posts() != n + 1: bad.append('a save that did not take: %r' % txt)
+        pg.click('#chot-dc-x'); pick('tom')
+        R['fail_note'] = pg.inner_text('#chot-dc .chot-draft-note') if pg.query_selector('#chot-dc .chot-draft-note') else ''
+        if 'was being saved' not in R['fail_note']: bad.append('no "was being saved" warning after a failed save: %r' % R['fail_note'])
+        if pg.evaluate('() => document.getElementById("chot-dc-r").value') != 'TEST staff discharged him': bad.append('typing lost after a failed save')
+        S['fail_save'].discard(24); S['no_job'].add(24); n = posts(); dialogs.clear()
+        pg.evaluate('() => { var g = document.getElementById("chot-dc-go"); g.onclick(); g.onclick(); }')
+        pg.wait_for_function('() => /fully discharged|need a look|didn.t confirm|Stopped/.test(document.getElementById("chot-dc-log").innerText)', timeout=90000)
+        txt = log(); R['double'] = (posts() - n, len([d for d in dialogs if 'Discharge Tom' in d]), txt)
+        if posts() != n + 1 or R['double'][1] != 1: bad.append('a double click: %d saves, %d questions' % (posts() - n, R['double'][1]))
+        if 'need a look' not in txt or 'update job for the change doesn\'t show yet' not in txt: bad.append('a missing update job did not show amber: %r' % txt)
+        load('https://chtc.lightningstep.com/client/index/22')
         # 9. Emergency contact keeps typing per chart.
         pg.click('#chot-ecn-btn'); pg.wait_for_selector('#chot-ecn-first', timeout=10000)
         pg.fill('#chot-ecn-first', 'Testy'); pg.fill('#chot-ecn-phone', '5015550100'); pg.wait_for_timeout(200)

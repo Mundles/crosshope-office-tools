@@ -37,7 +37,7 @@
         var k = root.__chotDraftKey, el = e.target, s = slot(el);
         // Her typing, a date or time picked, and a box the tool filled for her that tells the page it changed.
         // (0.5.0 test: Chrome sends some date and time changes as script events, so script events count too.)
-        if (!k || !s) return;
+        if (!k || !s || root.__chotDraftFilling) return; // putting kept typing back doesn't count as new typing
         var o = read(k) || { v: {}, x: {} };
         if (String(el.type).toLowerCase() === 'radio') { if (!el.checked) return; o.v[s] = el.value; }
         else o.v[s] = value(el);
@@ -98,7 +98,7 @@
     }
     function when(key) { var o = read(key); return o ? t12(new Date(o.at).toTimeString().slice(0, 5)) : ''; }
     // The note at the top of a box when typing came back. onClear runs after the kept typing is dropped.
-    function note(root, key, onClear, text) {
+    function note(root, key, onClear, text, canClear) {
       var old = root.querySelector('.chot-draft-note'); if (old) old.remove();
       var d = document.createElement('div');
       d.className = 'chot-draft-note';
@@ -106,7 +106,7 @@
       d.textContent = (text || 'What you typed here before came back (kept in this tab at ' + when(key) + '). Check it before you save.') + ' ';
       var b = document.createElement('button'); b.type = 'button'; b.textContent = 'Clear it and start over';
       b.style.cssText = 'margin-left:4px;padding:3px 10px;border-radius:6px;border:1px solid #713f12;background:#fff;cursor:pointer';
-      b.onclick = function () { clear(key); d.remove(); if (onClear) onClear(); };
+      b.onclick = function () { if (canClear && !canClear()) { alert('Still working. Please wait until it finishes.'); return; } clear(key); d.remove(); if (onClear) onClear(); };
       d.appendChild(b);
       var head = root.firstElementChild;
       if (head && head.nextSibling) root.insertBefore(d, head.nextSibling); else root.appendChild(d);

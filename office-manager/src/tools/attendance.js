@@ -100,7 +100,8 @@ var ATT = (function () {
     var b = $id('chot-att'); if (!b) return;
     var body = $id('chot-att-body');
     var html = '<div id="chot-att-day" data-day="' + esc(state.date) + '" style="margin-top:6px;color:#111">Showing <b>' + esc(usDate(state.date)) + '</b></div>';
-    html += state.msg ? '<div id="chot-att-msg" style="margin:6px 0;padding:8px 10px;border-radius:8px;background:#f1f5f9">' + state.msg + '</div>' : '';
+    // 0.4.2: the message sticks to the top of the box while the list scrolls, so a result is never out of view.
+    html += state.msg ? '<div id="chot-att-msg" style="position:sticky;top:-16px;z-index:2;margin:6px 0;padding:8px 10px;border-radius:8px;background:#f1f5f9;border:2px solid ' + COLOR + '">' + state.msg + '</div>' : '';
     ['PHP', 'IOP'].forEach(function (p) {
       var rows = state.rows[p] || [];
       var done = rows.filter(function (r) { return r.attended; }).length, all = rows.filter(function (r) { return !r.notOnCensus; }).length;
@@ -108,6 +109,7 @@ var ATT = (function () {
         (rows.length ? '<table style="width:100%;border-collapse:collapse;margin-top:4px;font-size:15px"><tr style="color:#555;font-size:13px;text-align:left"><th style="padding:4px">Patient</th><th style="padding:4px">Today</th><th style="padding:4px">Group (Connie)</th><th></th></tr>' + rows.map(function (r) { return rowHtml(r, p); }).join('') + '</table>' : '<div style="color:#777">Nobody on the ' + p + ' census that day.</div>') + '</div>';
     });
     body.innerHTML = html;
+    var mg = $id('chot-att-msg'); if (mg && mg.scrollIntoView) mg.scrollIntoView({ block: 'nearest' });
     [].forEach.call(body.querySelectorAll('button[data-in]'), function (x) { x.onclick = function () { act('in', x.getAttribute('data-p'), Number(x.getAttribute('data-in'))); }; });
     [].forEach.call(body.querySelectorAll('button[data-undo]'), function (x) { x.onclick = function () { act('undo', x.getAttribute('data-p'), Number(x.getAttribute('data-undo'))); }; });
   }
@@ -125,7 +127,15 @@ var ATT = (function () {
     var r = find(p, censusId); if (!r) return;
     state.running = true;
     try {
+      // 0.4.2: the list on screen can be minutes old (Connie may have marked the group, Malky may have billed the day,
+      // someone else may have checked them in). Read LightningStep again and decide from what it says now.
+      state.msg = 'Checking LightningStep...'; draw();
+      if (!(await reload())) { state.msg = 'The day changed while checking. Nothing was saved.'; draw(); return; }
+      var was = r; r = find(p, censusId);
+      if (!r) { state.msg = '<span style="color:#b45309">' + esc(was.short) + ' isn\'t on the list anymore. Nothing was saved. Click Check again.</span>'; draw(); return; }
       if (kind === 'in') {
+        if (r.attended) { state.msg = esc(r.short) + ' was already checked in (someone else did it a moment ago). Nothing was changed.'; draw(); return; }
+        if (r.notOnCensus) { state.msg = '<span style="color:#b91c1c">' + esc(r.short) + ' isn\'t on the census that day. Nothing was saved. Tell Mendy.</span>'; draw(); return; }
         // 0.4.0: check-in is for today only, and never on top of an absence Connie marked: that would make an absent day
         // billable. Earlier days can be looked at and undone.
         if (state.date !== todayCT()) { state.msg = 'Check in is for today only. For an earlier day, ask Connie or Mendy.'; draw(); return; }
@@ -146,6 +156,7 @@ var ATT = (function () {
         state.msg = now && now.attended ? '<b style="color:#15803d">' + esc(r.short) + ' is checked in.</b>' + extra : '<span style="color:#b91c1c">' + esc(r.short) + ' doesn\'t show as checked in yet. Click Check again in a moment, then tell Mendy if it still doesn\'t.</span>';
         draw();
       } else {
+        if (!r.attended) { state.msg = esc(r.short) + ' isn\'t checked in anymore (someone else changed it a moment ago). Nothing was changed.'; draw(); return; }
         if (r.charged) { state.msg = esc(r.short) + '\'s day is already billed. Tell Malky and Mendy instead of undoing it.'; draw(); return; }
         if (r.mark === 1) { state.msg = 'Connie marked ' + esc(r.short) + ' Present in group. Ask Connie: she changes it in her group.'; draw(); return; }
         if (!confirm('Undo the check-in for ' + r.short + ' on ' + usDate(state.date) + '? The day comes off the census.')) return;

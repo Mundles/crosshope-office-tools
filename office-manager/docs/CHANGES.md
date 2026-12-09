@@ -1,5 +1,14 @@
 # Office Tools: changes
 
+## 0.4.2 (9 Dec 2026): Attendance reads LightningStep again before every Check in and Undo
+
+- **Check in** and **Undo** used what the list showed when it was opened. Now each click reads LightningStep first and
+  decides from what it says at that moment. Nothing is saved when meanwhile Connie marked the person absent (Check in
+  would have made an absent day billable), someone else already checked them in, the day was billed (Undo would have
+  deleted a billed row), or Connie marked them Present (Undo would have taken the row her note uses).
+- The result message sticks to the top of the box while the list scrolls, so it's never out of view.
+- Practice test `tests/mock_attendance.py` (made-up people): each of those cases, plus a normal Check in and Undo.
+
 ## 0.4.1 (7 Dec 2026, about 4:10 PM ET): Attendance safety checks
 
 - Check in is for **today only**. Earlier days show what was marked, and a check-in can still be undone there.

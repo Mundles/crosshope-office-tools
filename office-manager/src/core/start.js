@@ -7,7 +7,7 @@
       module.exports = {
         VERSION: VERSION, CLIPS: CLIPS, PRACTICE: PRACTICE,
         tc: tc, isoDate: isoDate, t12: t12, usDate: usDate,
-        parseVob: parseVob, parsePrescreen: parsePrescreen, textToLines: textToLines, pickContract: pickContract,
+        parseVob: parseVob, parsePrescreen: parsePrescreen, textToLines: textToLines, pickContract: pickContract, idKind: idKind,
         isStraightMedicaid: isStraightMedicaid, programType: programType, requestedProgram: requestedProgram, programRule: programRule,
         CONTRACTS: CONTRACTS, ruleProgram: ruleProgram, isOutpatient: isOutpatient, OP_SUB: OP_SUB, OP_LABEL: OP_LABEL,
         samePerson: samePerson, dayBefore: dayBefore, chatMessage: chatMessage, checkInsuranceChange: checkInsuranceChange,

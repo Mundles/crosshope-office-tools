@@ -228,7 +228,7 @@ var NP = (function () {
       row('Group number', inp('chot-npf-group', v.group || '', '220px')) +
       row('Effective date', '<input id="chot-npf-eff" type="date" value="' + esc(isoDate(v.effective)) + '" style="padding:5px">') +
       row('Authorization needed', '<select id="chot-npf-auth" style="padding:5px"><option' + (/yes/i.test(v.authReq) ? ' selected' : '') + '>Yes</option><option' + (/yes/i.test(v.authReq) ? '' : ' selected') + '>No</option></select>') +
-      row('Program', progRow) +
+      row('Program', progRow + (op ? '' : '<div id="chot-npf-progwarn" style="display:none;background:#fef2f2;border:2px solid #b91c1c;border-radius:8px;padding:8px;margin-top:6px"></div>')) +
       row('Admission', '<input id="chot-npf-adate" type="date" value="' + now.date + '" style="padding:5px"> <input id="chot-npf-atime" type="time" value="' + now.time + '" style="padding:5px"> <span style="color:#555">Can\'t be changed after saving.</span>') +
       row('Allergies', inp('chot-npf-allergy', allergies) + '<div style="color:#555;font-size:12px">Type NKDA for no known allergies, or list them with commas between. Each one is saved as a medication allergy with reaction "Unknown". Fix the type and reaction on the chart if you know them.' + (op ? ' NKDA is filled in to start: ask the patient, and change it if there are allergies.' : '') + '</div>') +
       row('How they heard about us', '<select id="chot-npf-howhear" style="padding:5px"><option value="">Pick one</option>' + HOWHEAR.map(function (x) { return '<option>' + esc(x) + '</option>'; }).join('') + '</select>') +
@@ -245,6 +245,17 @@ var NP = (function () {
       '<button type="button" id="chot-np-back" style="padding:9px 14px;border-radius:8px;border:1px solid #999;background:#fff;cursor:pointer">Back</button> ' +
       (stop ? '' : '<button type="button" id="chot-np-run" style="' + btnCss + '">' + (practiceOn() ? 'Practice run (saves nothing)' : 'Save to LightningStep') + '</button>'));
     $id('chot-np-back').onclick = function () { paste(state.mode, 'back'); };
+    // 0.5.1: picking the other program than CrossHope's insurance rule needs a red warning and a tick.
+    state.data.ruleProg = op ? '' : pr.program;
+    var progWarn = function () {
+      var sel = $id('chot-npf-prog'), wb = $id('chot-npf-progwarn');
+      if (!sel || !wb || op) return;
+      var want = state.data.ruleProg, off = want && sel.value !== want;
+      wb.style.display = off ? 'block' : 'none';
+      if (off && !$id('chot-npf-progok')) wb.innerHTML = '<b>' + esc(c.name || 'This insurance') + ' goes to ' + want + '. You picked ' + esc(sel.value) + '.</b> Only do this if Mendy said so.<br><label><input type="checkbox" id="chot-npf-progok"> Mendy OK\'d ' + esc(sel.value) + ' for this patient.</label>';
+      if (!off) wb.innerHTML = '';
+    };
+    if ($id('chot-npf-prog') && !op) { $id('chot-npf-prog').addEventListener('change', progWarn); }
     wireReferral();
     // 0.5.0: her changes on this screen are kept. They come back here only for the same VOB paste: a different
     // paste drops them, so one person's changes never land on another person.
@@ -254,6 +265,7 @@ var NP = (function () {
       if (kx.ref && !state.ref) { state.ref = kx.ref; wireReferral(); }
       DRAFT.restore($id('chot-np'), 'np', function (k) { return k.indexOf('chot-npf-') === 0; });
     } else { DRAFT.forget('np', function (k) { return k.indexOf('chot-npf-') === 0; }); DRAFT.extra('np', { sig: sig, ref: null }); }
+    progWarn(); // 0.5.1: a kept program choice that goes against the rule shows its warning again
     if ($id('chot-np-run')) $id('chot-np-run').onclick = async function () {
       if (state.running || state.checking) return;
       // No VOB: the name is typed on this screen, so the look for an existing record happens now, and again
@@ -500,6 +512,8 @@ var NP = (function () {
     // LightningStep's own name for program `sub` must look like Outpatient before anything is saved under it.
     var looksOp = function (t) { return /(^|[^A-Za-z])OP([^A-Za-z]|$)|out[\s-]*patient/i.test(String(t || '')); };
     if (!sub) { $id('chot-np-m').innerHTML = '<span style="color:#b91c1c">Pick IOP or PHP. For any other program, ask Mendy.</span>'; return; }
+    // 0.5.1: the other program than the insurance rule only with the tick.
+    if (!op && D.ruleProg && f.prog !== D.ruleProg && !($id('chot-npf-progok') && $id('chot-npf-progok').checked)) { $id('chot-np-m').innerHTML = '<span style="color:#b91c1c">' + esc(D.contract.name) + ' goes to ' + D.ruleProg + '. To save as ' + esc(f.prog) + ', tick the box under Program (only if Mendy OK\'d it).</span>'; return; }
     var daysBack = (new Date(CT().date) - new Date(f.adate)) / 864e5;
     if (daysBack < 0 || daysBack > 14) { $id('chot-np-m').innerHTML = '<span style="color:#b91c1c">The admission date must be today or within the last 14 days.</span>'; return; }
     state.running = true;
@@ -513,7 +527,7 @@ var NP = (function () {
     box('<p style="margin:6px 0">' + (practiceOn() ? 'Practice run. Nothing is being saved.' : 'Saving. Don\'t close this box or leave the page.') + '</p><ol id="chot-np-s" style="margin:8px 0 8px 18px;padding:0;line-height:1.8">' + steps.map(function (s, i) { return '<li id="chot-np-s' + i + '">' + esc(s) + ' <span></span></li>'; }).join('') + '</ol><div id="chot-np-m" style="margin:10px 0"></div>');
     var mark = function (i, ok, note) { var li = $id('chot-np-s' + i); if (!li) return; li.style.color = ok === true ? '#166534' : ok === false ? '#b91c1c' : '#111'; li.querySelector('span').textContent = ok === true ? '✓ ' + (note || '') : ok === false ? '✗ ' + (note || '') : '… ' + (note || ''); };
     var note = 'Entered with ' + TOOL + (D.blank ? ' with no VOB message yet' : ' from the Teams VOB' + (D.v.verified ? ' (verified ' + D.v.verified + ')' : '')) +
-      (op ? '. Outpatient: no prescreen' + (f.screen ? ', entered by ' + f.screen : '') : ' and the prescreen' + (f.screen ? ' by ' + f.screen : '')) + '. Referral: ' + (f.ref || 'not given') + '.' + (D.contract.flags.length ? ' ' + D.contract.flags.join(' ') : '');
+      (op ? '. Outpatient: no prescreen' + (f.screen ? ', entered by ' + f.screen : '') : ' and the prescreen' + (f.screen ? ' by ' + f.screen : '')) + '. Referral: ' + (f.ref || 'not given') + '.' + (!op && D.ruleProg && f.prog !== D.ruleProg ? ' Program ' + f.prog + ' picked over the insurance rule (' + D.ruleProg + '), marked as OK\'d by Mendy.' : '') + (D.contract.flags.length ? ' ' + D.contract.flags.join(' ') : '');
     var i = 0, fr;
     try {
       // 1. inquiry

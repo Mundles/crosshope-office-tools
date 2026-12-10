@@ -23,6 +23,12 @@
     // Added for Office Tools: the program the VOB asks for, when it has such a line (used by programRule).
     // TODO(live): no sample VOB in the project notes has a program line. Check a few real VOB replies in Teams:
     // if they name a program, note the exact label (PROGRAM:, LEVEL OF CARE:, LOC: are read today) and add it here.
+    // 0.5.1: the policy's status. A VOB reply can say the plan is inactive in a note line ("Policy is showing as
+    // currently Inactive"), on its ACTIVE line ("ACTIVE: No") or with a termination date that has already passed.
+    v.active = line(/^[ \t]*ACTIVE[ \t]*:[ \t]*(.+)$/im);
+    v.termDate = line(/TERMINATION[ \t]+DATE[ \t]*:?[ \t]*(\d{1,2}\/\d{1,2}\/\d{4})/i);
+    v.inactive = /\b(?:in-?active|terminated|termed|not[ \t]+active|no[ \t]+active[ \t]+coverage)\b/i.test(t) || /^(?:no|n|inactive|termed|terminated)\b/i.test(v.active);
+    v.text = t; // the whole paste, for the checks that look past the labelled lines (Medicare words, no insurance line)
     v.program = line(/^[ \t]*(?:PROGRAM|LEVEL[ \t]+OF[ \t]+CARE|LOC)(?:[ \t]+(?:WANTED|REQUESTED|NEEDED))?[ \t]*:[ \t]*(.+)$/im);
     if (/^n\/?a$/i.test(v.phone)) v.phone = '';
     if (/^n\/?a$/i.test(v.group)) v.group = '';

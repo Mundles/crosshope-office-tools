@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         CrossHope Office Tools
 // @namespace    https://crosshopetreatment.com/office-tools
-// @version      0.5.0
+// @version      0.5.1
 // @description  CrossHope office helpers for LightningStep: New patient (PHP, IOP or Outpatient, from the Teams VOB), Chart check, Insurance (a changed insurance), Verify insurance, Emergency contact, Today's list, Attendance (check in), Discharge, ROI, New letter (CrossHope letterhead in Word) and Help.
 // @author       CrossHope
 // @match        https://chtc.lightningstep.com/*
@@ -28,7 +28,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.5.0';
+  var VERSION = '0.5.1';
   // Written into LightningStep notes so the record shows which tool made the entry.
   var TOOL = 'Office Tools';
 
@@ -230,6 +230,12 @@
     // Added for Office Tools: the program the VOB asks for, when it has such a line (used by programRule).
     // TODO(live): no sample VOB in the project notes has a program line. Check a few real VOB replies in Teams:
     // if they name a program, note the exact label (PROGRAM:, LEVEL OF CARE:, LOC: are read today) and add it here.
+    // 0.5.1: the policy's status. A VOB reply can say the plan is inactive in a note line ("Policy is showing as
+    // currently Inactive"), on its ACTIVE line ("ACTIVE: No") or with a termination date that has already passed.
+    v.active = line(/^[ \t]*ACTIVE[ \t]*:[ \t]*(.+)$/im);
+    v.termDate = line(/TERMINATION[ \t]+DATE[ \t]*:?[ \t]*(\d{1,2}\/\d{1,2}\/\d{4})/i);
+    v.inactive = /\b(?:in-?active|terminated|termed|not[ \t]+active|no[ \t]+active[ \t]+coverage)\b/i.test(t) || /^(?:no|n|inactive|termed|terminated)\b/i.test(v.active);
+    v.text = t; // the whole paste, for the checks that look past the labelled lines (Medicare words, no insurance line)
     v.program = line(/^[ \t]*(?:PROGRAM|LEVEL[ \t]+OF[ \t]+CARE|LOC)(?:[ \t]+(?:WANTED|REQUESTED|NEEDED))?[ \t]*:[ \t]*(.+)$/im);
     if (/^n\/?a$/i.test(v.phone)) v.phone = '';
     if (/^n\/?a$/i.test(v.group)) v.group = '';
@@ -266,17 +272,59 @@
     }).filter(function (x) { return x.length; });
   }
 
+  // ----- member ID shapes (0.5.1) -----
+  // Read from every BCBS, Ambetter, Arkansas Total Care and CareSource payer in LightningStep (10 Dec 2026):
+  //   Medicaid Arkansas: 10 digits.  CareSource: 11 digits (113...).
+  //   BCBS Arkansas: 3 or 4 letters, then a digit (EXX6..., XCM92..., SXA86..., OOS16..., SIMM6..., PXGY0...).
+  //   Ambetter and Arkansas Total Care (both Centene): U then digits, or UZ then digits. The ID can't tell them apart.
+  //   Medicare (MBI): 11 characters, digit-letter pattern (1EG4-TE5-MK73).
+  // Returns 'medicaid', 'caresource', 'bcbs', 'centene', 'medicare' or '' (unknown shape: no conclusion).
+  function idKind(id) {
+    var s = String(id || '').replace(/[\s-]/g, '').toUpperCase();
+    if (!s) return '';
+    if (/^\d{10}$/.test(s)) return 'medicaid';
+    if (/^\d{11}$/.test(s)) return 'caresource';
+    if (/^\d[AC-HJKMNP-RT-Y][AC-HJKMNP-RT-Y0-9]\d[AC-HJKMNP-RT-Y][AC-HJKMNP-RT-Y0-9]\d[AC-HJKMNP-RT-Y]{2}\d{2}$/.test(s)) return 'medicare';
+    if (/^UZ?\d{8,10}$/.test(s)) return 'centene';
+    if (/^[A-Z]{3,4}\d[A-Z0-9]{5,12}$/.test(s)) return 'bcbs';
+    return '';
+  }
+  var KIND_OF = { '43': 'medicaid', '70': 'caresource', '3': 'bcbs', '27': 'centene', '60': 'centene' };
+  var KIND_NAME = { medicaid: 'an Arkansas Medicaid ID (10 digits)', caresource: 'a CareSource ID (11 digits)', bcbs: 'a BCBS Arkansas ID (letters, then numbers)', centene: 'an Ambetter or Arkansas Total Care ID (starts with U)', medicare: 'a Medicare ID' };
+  var MEDICARE_WORDS = /medicare|\bd-?snp\b|wellcare|allwell|humana|\bqmb\b/i;
+
   // ----- contract map (Mendy's table, tenant findings 23 Nov 2026) -----
   function pickContract(v, demo) {
-    var t = (v.insurance + ' ' + v.plan + ' ' + v.planType).toLowerCase();
+    v = v || {};
+    var t = ((v.insurance || '') + ' ' + (v.plan || '') + ' ' + (v.planType || '')).toLowerCase();
     var res = { id: '', name: '', program: '', flags: [] };
-    if (/medicare|empower|summit|\buhc\b|united|optum|\bumr\b|aetna|cigna|anthem/.test(t)) { res.stop = 'This plan (' + v.insurance + ') isn\'t in the contract table yet. Ask Mendy which contract to use.'; return res; }
+    var ids = { medicaid: v.medicaidId || '', member: v.memberId || '' };
+    // 0.5.1: an inactive or ended policy stops before anything else.
+    if (v.inactive) { res.stop = 'The VOB says this policy is inactive or terminated' + (v.active ? ' (ACTIVE: ' + v.active + ')' : '') + '. Don\'t admit on it. Ask Mendy.'; return res; }
+    if (v.termDate && isoDate(v.termDate) && isoDate(v.termDate) < new Date().toLocaleDateString('en-CA', { timeZone: 'America/Chicago' })) { res.stop = 'The VOB says this policy ended on ' + v.termDate + '. Don\'t admit on it. Ask Mendy.'; return res; }
+    var named = t.replace(/\s+/g, ' ').trim();
+    if (!named) {
+      // 0.5.1: no insurance line (James's short Medicaid reply has only Name, DOB, Medicaid ID # and Effective Date).
+      if (MEDICARE_WORDS.test(v.text || '')) { res.stop = 'The VOB talks about a Medicare plan and has no insurance line. Medicare plans aren\'t in the contract table. Ask Mendy.'; return res; }
+      var k = idKind(ids.medicaid) || idKind(ids.member), why = ' (no insurance line in the VOB, so it was picked from the member ID: ' + (KIND_NAME[k] || '') + '). Check it against the card or MMIS.';
+      if (k === 'medicaid') { res.id = '43'; res.name = 'Medicaid Arkansas'; res.program = 'IOP'; res.flags.push('Medicaid Arkansas' + why); res.flags.push('A PASSE or ARHOME carrier would show in MMIS, not the VOB. If one shows up, the payer and program change (PHP).'); return res; }
+      if (k === 'bcbs') { res.id = '3'; res.name = 'BCBS Arkansas'; res.program = 'PHP'; res.flags.push('BCBS Arkansas' + why); return res; }
+      if (k === 'caresource') { res.id = '70'; res.name = 'Caresource Arkansas'; res.program = 'PHP'; res.flags.push('CareSource' + why); return res; }
+      if (k === 'centene') { res.stop = 'The VOB has no insurance line, and the member ID starts with U. Ambetter and Arkansas Total Care IDs both look like that. Ask Mendy which one it is.'; return res; }
+      if (k === 'medicare') { res.stop = 'The member ID looks like a Medicare ID, and the VOB has no insurance line. Medicare plans aren\'t in the contract table. Ask Mendy.'; return res; }
+      res.stop = 'The VOB has no insurance line (INSURANCE:, INSURANCE PROVIDER: or Primary Insurance:), and the member ID doesn\'t show which plan it is. Ask Mendy which contract to use.'; return res;
+    }
+    if (MEDICARE_WORDS.test(t) || /empower|summit|\buhc\b|united|optum|\bumr\b|aetna|cigna|anthem/.test(t)) { res.stop = 'This plan (' + (v.insurance || v.plan) + ') isn\'t in the contract table yet. Ask Mendy which contract to use.'; return res; }
     if (/caresource/.test(t)) { res.id = '70'; res.name = 'Caresource Arkansas'; res.program = 'PHP'; }
     else if (/total\s*care|\batc\b/.test(t)) { res.id = '60'; res.name = 'Arkansas Total Care'; res.program = 'PHP'; }
     else if (/ambetter|celtic|qualchoice/.test(t)) { res.id = '27'; res.name = 'Ambetter of Arkansas'; res.program = 'PHP'; }
-    else if (/health\s*advantage|arkansas\s*blue|blue\s*cross.*arkansas|arkansas.*blue\s*cross|bcbs\s*(of\s*)?(ar|arkansas)\b|arhome.*(bcbs|blue)/.test(t)) { res.id = '3'; res.name = 'BCBS Arkansas'; res.program = 'PHP'; }
+    else if (/health\s*advantage|arkansas\s*blue|blue\s*cross.*arkansas|arkansas.*blue\s*cross|bcbs\s*(of\s*)?(ar|arkansas)\b|arhome.*(bcbs|blue)|^bcbs\b|\bbcbs$|blue\s*cross/.test(named)) { res.id = '3'; res.name = 'BCBS Arkansas'; res.program = 'PHP'; }
     else if (/medicaid|fee.for.service|\barkids\b/.test(t)) { res.id = '43'; res.name = 'Medicaid Arkansas'; res.program = 'IOP'; res.flags.push('The VOB says Medicaid only. A PASSE or ARHOME carrier would show in MMIS, not the VOB. If one shows up, the payer and program change (PHP).'); }
-    else { res.stop = 'The VOB insurance (' + (v.insurance || 'blank') + ') doesn\'t match the contract table. Ask Mendy which contract to use.'; return res; }
+    else { res.stop = 'The VOB insurance (' + v.insurance + ') doesn\'t match the contract table. Ask Mendy which contract to use.'; return res; }
+    // 0.5.1: the member ID's shape must agree with the plan named.
+    var want = KIND_OF[res.id], idUsed = res.id === '43' ? (ids.medicaid || ids.member) : (ids.member || ids.medicaid), got = idKind(idUsed);
+    if (want && got && got !== want) { res.stop = 'The VOB names ' + res.name + ', but the member ID looks like ' + KIND_NAME[got] + '. One of them is wrong. Check the VOB, the card or MMIS, then ask Mendy.'; return res; }
+    if (res.id !== '43' && ids.medicaid && ids.member && ids.medicaid !== ids.member) res.flags.push('The VOB also has a Medicaid ID. If Medicaid is a second insurance, add it with the Insurance button after the admission.');
     return res;
   }
 
@@ -1713,7 +1761,7 @@ var NP = (function () {
       row('Group number', inp('chot-npf-group', v.group || '', '220px')) +
       row('Effective date', '<input id="chot-npf-eff" type="date" value="' + esc(isoDate(v.effective)) + '" style="padding:5px">') +
       row('Authorization needed', '<select id="chot-npf-auth" style="padding:5px"><option' + (/yes/i.test(v.authReq) ? ' selected' : '') + '>Yes</option><option' + (/yes/i.test(v.authReq) ? '' : ' selected') + '>No</option></select>') +
-      row('Program', progRow) +
+      row('Program', progRow + (op ? '' : '<div id="chot-npf-progwarn" style="display:none;background:#fef2f2;border:2px solid #b91c1c;border-radius:8px;padding:8px;margin-top:6px"></div>')) +
       row('Admission', '<input id="chot-npf-adate" type="date" value="' + now.date + '" style="padding:5px"> <input id="chot-npf-atime" type="time" value="' + now.time + '" style="padding:5px"> <span style="color:#555">Can\'t be changed after saving.</span>') +
       row('Allergies', inp('chot-npf-allergy', allergies) + '<div style="color:#555;font-size:12px">Type NKDA for no known allergies, or list them with commas between. Each one is saved as a medication allergy with reaction "Unknown". Fix the type and reaction on the chart if you know them.' + (op ? ' NKDA is filled in to start: ask the patient, and change it if there are allergies.' : '') + '</div>') +
       row('How they heard about us', '<select id="chot-npf-howhear" style="padding:5px"><option value="">Pick one</option>' + HOWHEAR.map(function (x) { return '<option>' + esc(x) + '</option>'; }).join('') + '</select>') +
@@ -1730,6 +1778,17 @@ var NP = (function () {
       '<button type="button" id="chot-np-back" style="padding:9px 14px;border-radius:8px;border:1px solid #999;background:#fff;cursor:pointer">Back</button> ' +
       (stop ? '' : '<button type="button" id="chot-np-run" style="' + btnCss + '">' + (practiceOn() ? 'Practice run (saves nothing)' : 'Save to LightningStep') + '</button>'));
     $id('chot-np-back').onclick = function () { paste(state.mode, 'back'); };
+    // 0.5.1: picking the other program than CrossHope's insurance rule needs a red warning and a tick.
+    state.data.ruleProg = op ? '' : pr.program;
+    var progWarn = function () {
+      var sel = $id('chot-npf-prog'), wb = $id('chot-npf-progwarn');
+      if (!sel || !wb || op) return;
+      var want = state.data.ruleProg, off = want && sel.value !== want;
+      wb.style.display = off ? 'block' : 'none';
+      if (off && !$id('chot-npf-progok')) wb.innerHTML = '<b>' + esc(c.name || 'This insurance') + ' goes to ' + want + '. You picked ' + esc(sel.value) + '.</b> Only do this if Mendy said so.<br><label><input type="checkbox" id="chot-npf-progok"> Mendy OK\'d ' + esc(sel.value) + ' for this patient.</label>';
+      if (!off) wb.innerHTML = '';
+    };
+    if ($id('chot-npf-prog') && !op) { $id('chot-npf-prog').addEventListener('change', progWarn); }
     wireReferral();
     // 0.5.0: her changes on this screen are kept. They come back here only for the same VOB paste: a different
     // paste drops them, so one person's changes never land on another person.
@@ -1739,6 +1798,7 @@ var NP = (function () {
       if (kx.ref && !state.ref) { state.ref = kx.ref; wireReferral(); }
       DRAFT.restore($id('chot-np'), 'np', function (k) { return k.indexOf('chot-npf-') === 0; });
     } else { DRAFT.forget('np', function (k) { return k.indexOf('chot-npf-') === 0; }); DRAFT.extra('np', { sig: sig, ref: null }); }
+    progWarn(); // 0.5.1: a kept program choice that goes against the rule shows its warning again
     if ($id('chot-np-run')) $id('chot-np-run').onclick = async function () {
       if (state.running || state.checking) return;
       // No VOB: the name is typed on this screen, so the look for an existing record happens now, and again
@@ -1985,6 +2045,8 @@ var NP = (function () {
     // LightningStep's own name for program `sub` must look like Outpatient before anything is saved under it.
     var looksOp = function (t) { return /(^|[^A-Za-z])OP([^A-Za-z]|$)|out[\s-]*patient/i.test(String(t || '')); };
     if (!sub) { $id('chot-np-m').innerHTML = '<span style="color:#b91c1c">Pick IOP or PHP. For any other program, ask Mendy.</span>'; return; }
+    // 0.5.1: the other program than the insurance rule only with the tick.
+    if (!op && D.ruleProg && f.prog !== D.ruleProg && !($id('chot-npf-progok') && $id('chot-npf-progok').checked)) { $id('chot-np-m').innerHTML = '<span style="color:#b91c1c">' + esc(D.contract.name) + ' goes to ' + D.ruleProg + '. To save as ' + esc(f.prog) + ', tick the box under Program (only if Mendy OK\'d it).</span>'; return; }
     var daysBack = (new Date(CT().date) - new Date(f.adate)) / 864e5;
     if (daysBack < 0 || daysBack > 14) { $id('chot-np-m').innerHTML = '<span style="color:#b91c1c">The admission date must be today or within the last 14 days.</span>'; return; }
     state.running = true;
@@ -1998,7 +2060,7 @@ var NP = (function () {
     box('<p style="margin:6px 0">' + (practiceOn() ? 'Practice run. Nothing is being saved.' : 'Saving. Don\'t close this box or leave the page.') + '</p><ol id="chot-np-s" style="margin:8px 0 8px 18px;padding:0;line-height:1.8">' + steps.map(function (s, i) { return '<li id="chot-np-s' + i + '">' + esc(s) + ' <span></span></li>'; }).join('') + '</ol><div id="chot-np-m" style="margin:10px 0"></div>');
     var mark = function (i, ok, note) { var li = $id('chot-np-s' + i); if (!li) return; li.style.color = ok === true ? '#166534' : ok === false ? '#b91c1c' : '#111'; li.querySelector('span').textContent = ok === true ? '✓ ' + (note || '') : ok === false ? '✗ ' + (note || '') : '… ' + (note || ''); };
     var note = 'Entered with ' + TOOL + (D.blank ? ' with no VOB message yet' : ' from the Teams VOB' + (D.v.verified ? ' (verified ' + D.v.verified + ')' : '')) +
-      (op ? '. Outpatient: no prescreen' + (f.screen ? ', entered by ' + f.screen : '') : ' and the prescreen' + (f.screen ? ' by ' + f.screen : '')) + '. Referral: ' + (f.ref || 'not given') + '.' + (D.contract.flags.length ? ' ' + D.contract.flags.join(' ') : '');
+      (op ? '. Outpatient: no prescreen' + (f.screen ? ', entered by ' + f.screen : '') : ' and the prescreen' + (f.screen ? ' by ' + f.screen : '')) + '. Referral: ' + (f.ref || 'not given') + '.' + (!op && D.ruleProg && f.prog !== D.ruleProg ? ' Program ' + f.prog + ' picked over the insurance rule (' + D.ruleProg + '), marked as OK\'d by Mendy.' : '') + (D.contract.flags.length ? ' ' + D.contract.flags.join(' ') : '');
     var i = 0, fr;
     try {
       // 1. inquiry
@@ -3972,7 +4034,7 @@ var ATT = (function () {
       module.exports = {
         VERSION: VERSION, CLIPS: CLIPS, PRACTICE: PRACTICE,
         tc: tc, isoDate: isoDate, t12: t12, usDate: usDate,
-        parseVob: parseVob, parsePrescreen: parsePrescreen, textToLines: textToLines, pickContract: pickContract,
+        parseVob: parseVob, parsePrescreen: parsePrescreen, textToLines: textToLines, pickContract: pickContract, idKind: idKind,
         isStraightMedicaid: isStraightMedicaid, programType: programType, requestedProgram: requestedProgram, programRule: programRule,
         CONTRACTS: CONTRACTS, ruleProgram: ruleProgram, isOutpatient: isOutpatient, OP_SUB: OP_SUB, OP_LABEL: OP_LABEL,
         samePerson: samePerson, dayBefore: dayBefore, chatMessage: chatMessage, checkInsuranceChange: checkInsuranceChange,

@@ -1,14 +1,56 @@
+  // ----- member ID shapes (0.5.1) -----
+  // Read from every BCBS, Ambetter, Arkansas Total Care and CareSource payer in LightningStep (10 Dec 2026):
+  //   Medicaid Arkansas: 10 digits.  CareSource: 11 digits (113...).
+  //   BCBS Arkansas: 3 or 4 letters, then a digit (EXX6..., XCM92..., SXA86..., OOS16..., SIMM6..., PXGY0...).
+  //   Ambetter and Arkansas Total Care (both Centene): U then digits, or UZ then digits. The ID can't tell them apart.
+  //   Medicare (MBI): 11 characters, digit-letter pattern (1EG4-TE5-MK73).
+  // Returns 'medicaid', 'caresource', 'bcbs', 'centene', 'medicare' or '' (unknown shape: no conclusion).
+  function idKind(id) {
+    var s = String(id || '').replace(/[\s-]/g, '').toUpperCase();
+    if (!s) return '';
+    if (/^\d{10}$/.test(s)) return 'medicaid';
+    if (/^\d{11}$/.test(s)) return 'caresource';
+    if (/^\d[AC-HJKMNP-RT-Y][AC-HJKMNP-RT-Y0-9]\d[AC-HJKMNP-RT-Y][AC-HJKMNP-RT-Y0-9]\d[AC-HJKMNP-RT-Y]{2}\d{2}$/.test(s)) return 'medicare';
+    if (/^UZ?\d{8,10}$/.test(s)) return 'centene';
+    if (/^[A-Z]{3,4}\d[A-Z0-9]{5,12}$/.test(s)) return 'bcbs';
+    return '';
+  }
+  var KIND_OF = { '43': 'medicaid', '70': 'caresource', '3': 'bcbs', '27': 'centene', '60': 'centene' };
+  var KIND_NAME = { medicaid: 'an Arkansas Medicaid ID (10 digits)', caresource: 'a CareSource ID (11 digits)', bcbs: 'a BCBS Arkansas ID (letters, then numbers)', centene: 'an Ambetter or Arkansas Total Care ID (starts with U)', medicare: 'a Medicare ID' };
+  var MEDICARE_WORDS = /medicare|\bd-?snp\b|wellcare|allwell|humana|\bqmb\b/i;
+
   // ----- contract map (Mendy's table, tenant findings 23 Nov 2026) -----
   function pickContract(v, demo) {
-    var t = (v.insurance + ' ' + v.plan + ' ' + v.planType).toLowerCase();
+    v = v || {};
+    var t = ((v.insurance || '') + ' ' + (v.plan || '') + ' ' + (v.planType || '')).toLowerCase();
     var res = { id: '', name: '', program: '', flags: [] };
-    if (/medicare|empower|summit|\buhc\b|united|optum|\bumr\b|aetna|cigna|anthem/.test(t)) { res.stop = 'This plan (' + v.insurance + ') isn\'t in the contract table yet. Ask Mendy which contract to use.'; return res; }
+    var ids = { medicaid: v.medicaidId || '', member: v.memberId || '' };
+    // 0.5.1: an inactive or ended policy stops before anything else.
+    if (v.inactive) { res.stop = 'The VOB says this policy is inactive or terminated' + (v.active ? ' (ACTIVE: ' + v.active + ')' : '') + '. Don\'t admit on it. Ask Mendy.'; return res; }
+    if (v.termDate && isoDate(v.termDate) && isoDate(v.termDate) < new Date().toLocaleDateString('en-CA', { timeZone: 'America/Chicago' })) { res.stop = 'The VOB says this policy ended on ' + v.termDate + '. Don\'t admit on it. Ask Mendy.'; return res; }
+    var named = t.replace(/\s+/g, ' ').trim();
+    if (!named) {
+      // 0.5.1: no insurance line (James's short Medicaid reply has only Name, DOB, Medicaid ID # and Effective Date).
+      if (MEDICARE_WORDS.test(v.text || '')) { res.stop = 'The VOB talks about a Medicare plan and has no insurance line. Medicare plans aren\'t in the contract table. Ask Mendy.'; return res; }
+      var k = idKind(ids.medicaid) || idKind(ids.member), why = ' (no insurance line in the VOB, so it was picked from the member ID: ' + (KIND_NAME[k] || '') + '). Check it against the card or MMIS.';
+      if (k === 'medicaid') { res.id = '43'; res.name = 'Medicaid Arkansas'; res.program = 'IOP'; res.flags.push('Medicaid Arkansas' + why); res.flags.push('A PASSE or ARHOME carrier would show in MMIS, not the VOB. If one shows up, the payer and program change (PHP).'); return res; }
+      if (k === 'bcbs') { res.id = '3'; res.name = 'BCBS Arkansas'; res.program = 'PHP'; res.flags.push('BCBS Arkansas' + why); return res; }
+      if (k === 'caresource') { res.id = '70'; res.name = 'Caresource Arkansas'; res.program = 'PHP'; res.flags.push('CareSource' + why); return res; }
+      if (k === 'centene') { res.stop = 'The VOB has no insurance line, and the member ID starts with U. Ambetter and Arkansas Total Care IDs both look like that. Ask Mendy which one it is.'; return res; }
+      if (k === 'medicare') { res.stop = 'The member ID looks like a Medicare ID, and the VOB has no insurance line. Medicare plans aren\'t in the contract table. Ask Mendy.'; return res; }
+      res.stop = 'The VOB has no insurance line (INSURANCE:, INSURANCE PROVIDER: or Primary Insurance:), and the member ID doesn\'t show which plan it is. Ask Mendy which contract to use.'; return res;
+    }
+    if (MEDICARE_WORDS.test(t) || /empower|summit|\buhc\b|united|optum|\bumr\b|aetna|cigna|anthem/.test(t)) { res.stop = 'This plan (' + (v.insurance || v.plan) + ') isn\'t in the contract table yet. Ask Mendy which contract to use.'; return res; }
     if (/caresource/.test(t)) { res.id = '70'; res.name = 'Caresource Arkansas'; res.program = 'PHP'; }
     else if (/total\s*care|\batc\b/.test(t)) { res.id = '60'; res.name = 'Arkansas Total Care'; res.program = 'PHP'; }
     else if (/ambetter|celtic|qualchoice/.test(t)) { res.id = '27'; res.name = 'Ambetter of Arkansas'; res.program = 'PHP'; }
-    else if (/health\s*advantage|arkansas\s*blue|blue\s*cross.*arkansas|arkansas.*blue\s*cross|bcbs\s*(of\s*)?(ar|arkansas)\b|arhome.*(bcbs|blue)/.test(t)) { res.id = '3'; res.name = 'BCBS Arkansas'; res.program = 'PHP'; }
+    else if (/health\s*advantage|arkansas\s*blue|blue\s*cross.*arkansas|arkansas.*blue\s*cross|bcbs\s*(of\s*)?(ar|arkansas)\b|arhome.*(bcbs|blue)|^bcbs\b|\bbcbs$|blue\s*cross/.test(named)) { res.id = '3'; res.name = 'BCBS Arkansas'; res.program = 'PHP'; }
     else if (/medicaid|fee.for.service|\barkids\b/.test(t)) { res.id = '43'; res.name = 'Medicaid Arkansas'; res.program = 'IOP'; res.flags.push('The VOB says Medicaid only. A PASSE or ARHOME carrier would show in MMIS, not the VOB. If one shows up, the payer and program change (PHP).'); }
-    else { res.stop = 'The VOB insurance (' + (v.insurance || 'blank') + ') doesn\'t match the contract table. Ask Mendy which contract to use.'; return res; }
+    else { res.stop = 'The VOB insurance (' + v.insurance + ') doesn\'t match the contract table. Ask Mendy which contract to use.'; return res; }
+    // 0.5.1: the member ID's shape must agree with the plan named.
+    var want = KIND_OF[res.id], idUsed = res.id === '43' ? (ids.medicaid || ids.member) : (ids.member || ids.medicaid), got = idKind(idUsed);
+    if (want && got && got !== want) { res.stop = 'The VOB names ' + res.name + ', but the member ID looks like ' + KIND_NAME[got] + '. One of them is wrong. Check the VOB, the card or MMIS, then ask Mendy.'; return res; }
+    if (res.id !== '43' && ids.medicaid && ids.member && ids.medicaid !== ids.member) res.flags.push('The VOB also has a Medicaid ID. If Medicaid is a second insurance, add it with the Insurance button after the admission.');
     return res;
   }
 

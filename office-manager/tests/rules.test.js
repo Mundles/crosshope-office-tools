@@ -155,3 +155,86 @@ test('admissionStartedAfter: a past day is refused when a newer admission starte
   assert.strictEqual(T.admissionStartedAfter(rows, '2026-12-01'), '', 'an admission entered in error does not count');
   assert.strictEqual(T.admissionStartedAfter([], '2026-12-01'), '');
 });
+
+// ---- 0.5.1: every VOB reply format seen in the VOB chat (1-10 Dec 2026). Made-up names and IDs only. ----
+const pc = (lines) => T.pickContract(T.parseVob(lines.join('\n')), false);
+
+test('0.5.1 short Medicaid reply with no insurance line picks Medicaid Arkansas from the 10-digit ID', () => {
+  const c = pc(['Name : DEMO SHORTFORM', 'DOB : 01/02/1990', 'Medicaid ID # 9200000001', 'Effective Date : 07/01/2026']);
+  assert.strictEqual(c.stop, undefined);
+  assert.strictEqual(c.id, '43');
+  assert.match(c.flags.join(' '), /picked from the member ID/);
+  assert.strictEqual(T.programRule(c, {}, {}).program, 'IOP');
+});
+
+test('0.5.1 Steve\'s short Medicaid reply still works', () => {
+  const c = pc(['Name: DEMO STEVEFORM', 'DOB: 03/04/1985', 'Medicaid ID: 9200000002', 'Effective date: 12/01/2026', 'Insurance: AR Medicaid']);
+  assert.strictEqual(c.id, '43');
+});
+
+test('0.5.1 inactive note stops, even with Insurance: AR Medicaid', () => {
+  const c = pc(['Note : Policy is showing as currently Inactive.', 'Name: DEMO INACTIVE', 'DOB: 06/25/1985', 'Medicaid ID: 2100000003', 'Insurance: AR Medicaid']);
+  assert.match(c.stop, /inactive/);
+});
+
+test('0.5.1 ACTIVE: No stops; ACTIVE: Active and ACTIVE: YES do not', () => {
+  const base = ['NAME: DEMO LONG', 'DOB: 01/01/1990', 'INSURANCE PROVIDER: Ambetter of Arkansas', 'MEMBER ID: U9000000001'];
+  assert.match(pc(base.concat(['ACTIVE: No'])).stop, /inactive/);
+  assert.strictEqual(pc(base.concat(['ACTIVE:  Active'])).id, '27');
+  assert.strictEqual(pc(base.concat(['ACTIVE: YES'])).id, '27');
+});
+
+test('0.5.1 a termination date in the past stops; one in the future does not', () => {
+  const base = ['NAME: DEMO TERM', 'DOB: 01/01/1990', 'INSURANCE PROVIDER: BCBS of AR', 'MEMBER ID: EXX60000000001'];
+  assert.match(pc(base.concat(['TERMINATION DATE: 01/31/2020'])).stop, /ended/);
+  assert.strictEqual(pc(base.concat(['TERMINATION DATE: 12/31/2099'])).id, '3');
+});
+
+test('0.5.1 long VOB with Primary Insurance and BCBS ARHOME plan goes to BCBS, PHP', () => {
+  const c = pc(['Primary Insurance :  BCBS of AR (Commercial)', 'NAME :  DEMO ARHOME', 'DOB : 03/26/1967', 'INSURANCE PROVIDER :   BCBS of AR', 'MEMBER ID:  EXX60000000002', 'PLAN NAME:  BC SILVER PLAN AH ARHOME', 'ACTIVE:  ACTIVE', 'TERMINATION DATE:  12/31/2099']);
+  assert.strictEqual(c.id, '3');
+  assert.strictEqual(T.programRule(c, {}, {}).program, 'PHP');
+});
+
+test('0.5.1 Ambetter goes to PHP', () => {
+  const c = pc(['Primary Insurance : Ambetter  (Commercial)', 'NAME : DEMO AMB', 'DOB : 06/22/1978', 'INSURANCE PROVIDER :  Ambetter', 'MEMBER ID:  U9300000001']);
+  assert.strictEqual(c.id, '27');
+  assert.strictEqual(T.programRule(c, {}, {}).program, 'PHP');
+});
+
+test('0.5.1 plan named BCBS with an Ambetter-shaped ID stops', () => {
+  const c = pc(['NAME: DEMO MISMATCH', 'DOB: 10/1/1993', 'INSURANCE: BCBS', 'MEMBER ID: UZ100000001']);
+  assert.match(c.stop, /looks like an Ambetter or Arkansas Total Care ID/);
+});
+
+test('0.5.1 plan named Medicaid with a BCBS-shaped ID stops', () => {
+  const c = pc(['NAME: DEMO MISMATCH', 'DOB: 10/1/1993', 'INSURANCE: AR Medicaid', 'MEMBER ID: XCM92000000001']);
+  assert.match(c.stop, /BCBS Arkansas ID/);
+});
+
+test('0.5.1 no insurance line with a U-type ID stops and asks Ambetter or Total Care', () => {
+  const c = pc(['NAME: DEMO UTYPE', 'DOB: 01/01/1990', 'MEMBER ID: U5600000001']);
+  assert.match(c.stop, /Ambetter and Arkansas Total Care/);
+});
+
+test('0.5.1 no insurance line: BCBS-shaped ID picks BCBS, 11 digits picks CareSource', () => {
+  assert.strictEqual(pc(['NAME: DEMO B', 'DOB: 01/01/1990', 'MEMBER ID: SXA86000000001']).id, '3');
+  assert.strictEqual(pc(['NAME: DEMO C', 'DOB: 01/01/1990', 'MEMBER ID: 11300000000']).id, '70');
+});
+
+test('0.5.1 Medicare replies stop with a Medicare reason', () => {
+  assert.match(pc(['Member has a Medicare Advantage DSNP plan as primary.', 'NAME: DEMO MA', 'DOB: 01/01/1950']).stop, /Medicare/);
+  assert.match(pc(['NAME: DEMO HUM', 'DOB: 01/01/1950', 'INSURANCE: Humana Medicare']).stop, /isn't in the contract table/);
+  assert.match(pc(['NAME: DEMO WC', 'DOB: 01/01/1950', 'Primary Insurance: Wellcare Assist HMO']).stop, /isn't in the contract table/);
+});
+
+test('0.5.1 idKind shapes', () => {
+  assert.strictEqual(T.idKind('9200000001'), 'medicaid');
+  assert.strictEqual(T.idKind('11300000000'), 'caresource');
+  assert.strictEqual(T.idKind('EXX60000000001'), 'bcbs');
+  assert.strictEqual(T.idKind('SIMM6100000000'), 'bcbs');
+  assert.strictEqual(T.idKind('U9999-0003'), 'centene');
+  assert.strictEqual(T.idKind('UZ172000001'), 'centene');
+  assert.strictEqual(T.idKind('1EG4-TE5-MK73'), 'medicare');
+  assert.strictEqual(T.idKind('R58000000'), '');
+});

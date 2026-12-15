@@ -16,6 +16,7 @@ office-manager/
   tests/rules.test.js             node tests for the shared parts (made-up data only)
   tests/mock_attendance.py        Playwright practice test of Attendance against a fake LightningStep
   tests/mock_discharge.py         Playwright practice test of Discharge a patient and the kept typing (0.5.0)
+  tests/mock_dblclick.py          Playwright practice test of the double-click guard (0.5.2)
   docs/CHANGES.md                 what changed in each version
 ```
 
@@ -25,6 +26,7 @@ office-manager/
 | `src/core/practice-mode.js` | Practice mode: the one guard every save goes through (`chotFetch`, `press`, `guardOpen`), the read-only list (`READ_ONLY_POST`) |
 | `src/core/button-bar-and-help.js` | Opens `lightningStep()`: the button bar (which buttons show on which page) and the Help box |
 | `src/core/drafts.js` | Kept typing (0.5.0): what she types in a box is kept in this browser tab (12 hours) until it is saved, comes back with a yellow note and "Clear it and start over", and leaving the page asks first |
+| `src/core/double-click-guard.js` | Double-click guard (0.5.2): after a click on one of these buttons, the rest of that double-click (second click and dblclick) goes nowhere, so it can't press whatever opens under the pointer or reach LightningStep's page under a box that just closed. Single clicks, keys and LightningStep's own double-clicks are untouched |
 | `src/core/copy-button.js` | The Copy button under "Message for the VOB chat" |
 | `src/core/start.js` | Closes `lightningStep()`, hands the shared parts to the node tests, starts the right side (LightningStep or SharePoint) |
 | `src/shared/basics-and-dates.js` | Name case, dates, 12-hour time, "has the hidden frame left the page" |
@@ -65,7 +67,7 @@ Every save goes through `src/core/practice-mode.js`. With practice mode on (Help
 
 1. Edit the part in `src/`. Never edit `office-manager.user.js` by hand.
 2. For a new version, change `@version` and `VERSION` in `src/core/header.js` (build.js stops if they differ).
-3. `node office-manager/build.js`, then `cd office-manager && npm test`, then `python3 tests/mock_attendance.py` and `python3 tests/mock_discharge.py` (both print VERIFY: PASS).
+3. `node office-manager/build.js`, then `cd office-manager && npm test`, then `python3 tests/mock_attendance.py`, `python3 tests/mock_discharge.py` and `python3 tests/mock_dblclick.py` (all print VERIFY: PASS).
 4. Test the built file on a **Demo** patient in LightningStep before it goes to `main`: load it in a signed-in tab with `fetch` of the branch's raw file and `eval`, as in the 0.3.0 test.
 5. Add a line to `docs/CHANGES.md`. Push to `main`. Tampermonkey on the office manager's Chrome and Edge picks it up on its next update check, or at once with Tampermonkey > Utilities > Check for userscript updates.
 

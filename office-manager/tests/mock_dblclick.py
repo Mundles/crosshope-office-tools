@@ -21,7 +21,7 @@ def run():
         errs = []; pg.on('pageerror', lambda e: errs.append(str(e)))
         pg.goto('https://chtc.lightningstep.com/home'); pg.add_script_tag(content=M.SCRIPT); pg.wait_for_timeout(1500)
         pg.evaluate(COUNT)
-        # 1. Hide on the button bar, double-clicked: the bar hides once (it used to hide and come straight back).
+        # 1. Hide on the button bar, double-clicked: the bar hides once.
         pg.dblclick('#chot-bar-toggle'); pg.wait_for_timeout(700)
         R['hidden_once'] = pg.evaluate("localStorage.getItem('chot-bar-hidden')")
         if R['hidden_once'] != '1': bad.append('a double-click on Hide did not leave the bar hidden: %r' % R['hidden_once'])
@@ -43,6 +43,13 @@ def run():
         R['help_reached'] = pg.evaluate('[window.__pc, window.__pd]')
         if not R['help_closed']: bad.append('a double-click on Help\'s x did not close Help')
         if R['help_reached'] != [1, 0]: bad.append('the rest of the double-click reached the page: clicks, dblclicks = %s (want [1, 0])' % R['help_reached'])
+        # 3b. The x on Today's list and on ROI, double-clicked: same, nothing reaches the page.
+        for btn, x, box in (('#chot-today-btn', '#chot-today-x', 'chot-today'), ('#chot-roi-btn', '#chot-roi-x', 'chot-roi')):
+            pg.wait_for_timeout(900); pg.click(btn); pg.wait_for_timeout(3500)
+            pg.evaluate('window.__pc = 0; window.__pd = 0')
+            pg.dblclick(x); pg.wait_for_timeout(700)
+            R[box] = pg.evaluate("[!document.getElementById('%s'), window.__pc, window.__pd]" % box)
+            if R[box] != [True, 1, 0]: bad.append("a double-click on %s's x: closed, clicks, dblclicks = %s (want [True, 1, 0])" % (box, R[box]))
         # 4. The keyboard still works (Enter on Help), and LightningStep's own double-clicks go through.
         pg.wait_for_timeout(900)
         pg.focus('#chot-help-btn'); pg.keyboard.press('Enter'); pg.wait_for_timeout(700)
@@ -53,6 +60,20 @@ def run():
         pg.mouse.dblclick(400, 60); pg.wait_for_timeout(400)
         R['page_dbl'] = pg.evaluate('[window.__pc, window.__pd]')
         if R['page_dbl'] != [2, 1]: bad.append("LightningStep's own double-click was changed: %s (want [2, 1])" % R['page_dbl'])
+        # 5. Discharge a patient: a double-click on a patient row (a plain row, not a button) never reaches the page.
+        #    The chart read is held so the box stays on "Loading" while we count.
+        held = []
+        pg.route('**/client/**', lambda route, req: held.append(route)); pg.route('**/inquiry/**', lambda route, req: held.append(route))
+        pg.wait_for_timeout(900); pg.click('#chot-dc-btn'); pg.wait_for_timeout(2000)
+        pg.fill('#chot-dc-q', 'Practice'); pg.wait_for_timeout(600)
+        pg.evaluate("document.querySelector('#chot-dc-pr > div').setAttribute('data-row', '1')")
+        pg.evaluate('window.__pc = 0; window.__pd = 0')
+        pg.dblclick('#chot-dc-pr [data-row="1"]'); pg.wait_for_timeout(600)
+        R['dc_row'] = pg.evaluate('[window.__pc, window.__pd]')
+        if R['dc_row'] != [1, 0]: bad.append('the rest of a double-click on a Discharge patient row reached the page: %s (want [1, 0])' % R['dc_row'])
+        for r in held:
+            try: r.abort()
+            except Exception: pass
         if errs: bad.append('page errors %s' % errs)
         b.close()
     print('RESULTS:', R)

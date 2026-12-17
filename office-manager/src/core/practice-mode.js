@@ -26,7 +26,9 @@
     // 0.5.0, Discharge: the Staff Documentation lists (notes and assessments dated after the discharge date for one
     // client). Read live on Demo W. 9 Dec 2026: they only list documents.
     /^\/dbstaffdoc\/getnotes(?:[?#]|$)/,
-    /^\/dbstaffdoc\/getassessments(?:[?#]|$)/
+    /^\/dbstaffdoc\/getassessments(?:[?#]|$)/,
+    // 0.6.0, Morning check: the discharges list (findDischarges, read live 17 Dec 2026: it only lists discharges).
+    /^\/dbadmission\/findDischarges(?:[?#]|$)/
   ];
   // GET addresses that make a record just by being opened.
   //   /ice/create        makes a blank "Pre-Inquiry" row every time the page opens.

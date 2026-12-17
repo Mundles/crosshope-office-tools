@@ -238,3 +238,52 @@ test('0.5.1 idKind shapes', () => {
   assert.strictEqual(T.idKind('1EG4-TE5-MK73'), 'medicare');
   assert.strictEqual(T.idKind('R58000000'), '');
 });
+
+// ---------- Morning check (0.6.0), made-up rows only ----------
+test('morning check: absence line, reasons, last weekday', () => {
+  assert.deepStrictEqual(T.mcAbsence('Client was absent from group today (excused). Reason: Hospital.'), { mark: 2, reason: 'Hospital' });
+  assert.deepStrictEqual(T.mcAbsence('<p>Client was absent from group today (unexcused).</p>'), { mark: 3, reason: '' });
+  assert.deepStrictEqual(T.mcAbsence('Client was absent from group today (unexcused). Reason: No call, no show.'), { mark: 3, reason: 'No call, no show' });
+  assert.strictEqual(T.mcAbsence('Client called out sick.'), null);
+  assert.strictEqual(T.mcAbsenceText(2, 'Hospital.'), 'Client was absent from group today (excused). Reason: Hospital.');
+  assert.strictEqual(T.mcAbsenceText(3, '  '), 'Client was absent from group today (unexcused).');
+  assert.strictEqual(T.mcPrevWeekday('2026-12-21'), '2026-12-18'); // Monday -> Friday
+  assert.strictEqual(T.mcPrevWeekday('2026-12-17'), '2026-12-16');
+  assert.strictEqual(T.mcPrevWeekday('2026-12-20'), '2026-12-18'); // Sunday -> Friday
+  assert.strictEqual(T.mcAwayBefore('a|b', [{ onCensus: { 'a|b': 1 }, attended: {} }, { onCensus: { 'a|b': 1 }, attended: {} }]), 2);
+  assert.strictEqual(T.mcAwayBefore('a|b', [{ onCensus: { 'a|b': 1 }, attended: { 'a|b': 1 } }, { onCensus: { 'a|b': 1 }, attended: {} }]), 0);
+});
+test('morning check: what each person needs', () => {
+  const D = '2026-12-16', row = o => Object.assign({ mark: 0, noteId: 0, attended: false, charged: false }, o);
+  const st = (r, n, dc, away) => T.mcStatus(row(r), n, dc || null, away || 0, D);
+  assert.deepStrictEqual([st({ mark: 1, noteId: 5 }, { signed: true, empty: false, text: 'x' }).level], ['ok']);
+  assert.deepStrictEqual([st({ mark: 1, noteId: 5 }, { signed: false, empty: true, text: '' }).who], ['Christy']);
+  assert.deepStrictEqual([st({ mark: 1, noteId: 5 }, { signed: false, empty: false, text: 'group' }).who], ['Connie']);
+  const a1 = st({ mark: 2, noteId: 6 }, { signed: false, empty: false, text: 'Client was absent from group today (excused).' });
+  assert.deepStrictEqual([a1.level, a1.canReason, a1.reason], ['you', true, '']);
+  const a2 = st({ mark: 2, noteId: 6 }, { signed: false, empty: false, text: 'Client was absent from group today (excused). Reason: Work.' });
+  assert.deepStrictEqual([a2.level, a2.who, a2.reason, a2.canReason], ['others', 'Connie', 'Work', true]);
+  const a3 = st({ mark: 3, noteId: 6 }, { signed: true, empty: false, text: 'Client was absent from group today (unexcused).' });
+  assert.deepStrictEqual([a3.level, a3.who, a3.canReason], ['others', 'Connie', false]);
+  const a4 = st({ mark: 2, noteId: 6 }, { signed: true, empty: false, text: 'Client was absent from group today (excused). Reason: Hospital.' });
+  assert.deepStrictEqual([a4.level, a4.reason], ['ok', 'Hospital']);
+  const own = st({ mark: 2, noteId: 6 }, { signed: false, empty: false, text: 'Client called to say he is sick.' });
+  assert.deepStrictEqual([own.level, own.canReason], ['others', false]);
+  // an unexcused reason on an excused mark doesn't count
+  assert.strictEqual(st({ mark: 2, noteId: 6 }, { signed: false, empty: false, text: 'Client was absent from group today (unexcused). Reason: Left early.' }).reason, '');
+  const n1 = st({ mark: 0 }, null);
+  assert.deepStrictEqual([n1.level, n1.canMark], ['you', true]);
+  assert.strictEqual(st({ mark: 0, attended: true }, null).who, 'Christy');
+  assert.strictEqual(st({ mark: 0, charged: true }, null).who, 'Mendy');
+  assert.strictEqual(st({ mark: 0 }, null, { date: D, type: 'Successful' }).level, 'ok'); // discharged that day
+  const later = st({ mark: 0 }, null, { date: '2026-12-17', type: 'Against Staff Advice' });
+  assert.deepStrictEqual([later.level, later.canMark, /Discharged 12\/17\/2026/.test(later.text)], ['you', true, true]);
+  assert.ok(/3 program days in a row/.test(st({ mark: 0 }, null, null, 2).text));
+  assert.strictEqual(st({ notOnCensus: true, mark: 1 }, null).who, 'Mendy');
+  assert.ok(T.MC_REASONS[2].includes('Hospital') && T.MC_REASONS[3].includes('No call, no show'));
+});
+test('morning check: the discharges list is a read in practice mode', () => {
+  assert.strictEqual(T.isWrite('POST', '/dbadmission/findDischarges'), false);
+  assert.strictEqual(T.isWrite('POST', '/groupsession/markattendii'), true);
+  assert.strictEqual(T.isWrite('GET', '/groupnote/5/edit'), false);
+});

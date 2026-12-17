@@ -1,5 +1,23 @@
 # Office Tools: changes
 
+## 0.6.0 (17 Dec 2026): Morning check
+Abigail's ask, through Mendy (17 Dec): each morning Tamara checks yesterday's PHP and IOP attendance so the CEO dashboard is right. Mendy's decisions: Tamara does it each morning for the last weekday; reasons live in LightningStep only, on the absence note; the C.A. picks the reason when she marks someone absent (LS Forms / C.A. Tools 2.9.0); Tamara marks anyone nobody marked herself.
+
+Morning check (amber button, main row)
+- Opens on the last weekday (Monday shows Friday); any earlier day can be picked.
+- Reads each person on that day's PHP or IOP census: the group mark, their group note (written? signed? the reason on an absence), a discharge dated that day or later, and the two program days before.
+- Each person gets one line and a tag:
+  - **Done:** here with a signed note; absent with the reason on a signed note; discharged that day.
+  - **You:** an absence with no reason (pick it from the dropdown; the note becomes "Client was absent from group today (excused). Reason: Hospital." with Participation N/A); nobody marked them (pick the reason if known, then Absent excused or Absent unexcused); not here 3 program days in a row (Discharge a patient button).
+  - **Christy:** here but the note isn't written; checked in at the front desk but not marked in the group.
+  - **Connie:** a note written and waiting for her signature; an absence note signed with no reason (she can unlock it).
+  - **Mendy:** in the group but not on the census; not marked on a billed day.
+- "Copy the list for Teams" copies Christy's and Connie's items (first name and last initial).
+- Marking someone absent: the list is read again first; refused if someone marked them meanwhile, they were checked in, the day is billed, there isn't exactly one group that day, or (for a past day) they have a newer admission. Adds them to the group list if needed. An excused reason can't go with Absent unexcused, and the other way round. The note is made under her login, so LightningStep keeps "Tamara Mack" on its stored signature line (Mendy accepted, 17 Dec).
+- A reason is never written over a signed note, a note in error, a note from another group, or a note with its own wording.
+- Never marks Present, never signs. Everything goes through practice mode; the discharges list is on the read-only list.
+- Tests: rules in tests/rules.test.js; tests/mock_morning.py (practice copy: every tag, a reason saved, marking on and off the group list, the reason check, practice mode sends nothing).
+
 ## 0.5.0 (9 Dec 2026): Discharge a patient in the main row, and typing is kept
 
 Discharge a patient (red, main row, on every page)

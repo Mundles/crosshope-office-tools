@@ -1,5 +1,13 @@
 # Office Tools: changes
 
+## 0.6.2 (17 Dec 2026): fresh-eyes review fixes
+- A reason pick re-reads the group and the note first. If the mark or the note changed after the list loaded (Christy's panel), nothing is written and the row says so. Before, a pick could write over Christy's newer reason or mark (proved in tests/mock_morning_stale.py).
+- The note's own excused/unexcused must match the group mark, or nothing is written (Christy's step 2 fixes the note).
+- Who fixes what: here but the note says absent goes to Christy (Mendy if signed); an absence whose note still holds the group note goes to Christy; a note that couldn't be read says "Click Check again" instead of "no note".
+- Mark absent: refused for today (Christy marks the group while it runs), for a name two people share on the census, and when the re-read shows the row can't be marked (not on the census, discharged that day).
+- Closed days: the clinic holidays (same list as Abigail's dashboard) are skipped when it opens on the last weekday and when counting days in a row away; a holiday picked by hand says the clinic was closed.
+- A pick while one is saving says "Still saving" instead of nothing. Typed reasons drop < and > (LightningStep's page cuts them out).
+
 ## 0.6.1 (17 Dec 2026)
 - Morning check: a Saturday or Sunday says the clinic doesn't run groups on weekends (live test on a Sunday practice group listed all 30 census patients as not marked).
 - Live test on LightningStep (Demo W., practice IOP group 12/13): picking a reason, typing Other, marking someone nobody marked (with the excused/not-excused check) and reading back Christy's change all worked.

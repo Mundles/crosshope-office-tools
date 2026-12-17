@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         CrossHope Office Tools
 // @namespace    https://crosshopetreatment.com/office-tools
-// @version      0.6.1
+// @version      0.6.2
 // @description  CrossHope office helpers for LightningStep: New patient (PHP, IOP or Outpatient, from the Teams VOB), Chart check, Insurance (a changed insurance), Verify insurance, Emergency contact, Today's list, Attendance (check in), Morning check (the last weekday's PHP and IOP list: absences and their reasons, notes, discharges), Discharge, ROI, New letter (CrossHope letterhead in Word) and Help.
 // @author       CrossHope
 // @match        https://chtc.lightningstep.com/*
@@ -28,7 +28,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.6.1';
+  var VERSION = '0.6.2';
   // Written into LightningStep notes so the record shows which tool made the entry.
   var TOOL = 'Office Tools';
 
@@ -916,15 +916,31 @@
   var MC_REASONS = { 2: ['Sick or medical', 'Hospital', 'Court or legal', 'Family emergency', 'Transportation', 'Work'], 3: ['No call, no show', 'Left early', 'Refused group'] };
   var MC_ABS = { 2: 'Client was absent from group today (excused).', 3: 'Client was absent from group today (unexcused).' };
   var MC_ABS_RE = /^Client was absent from group today \((excused|unexcused)\)\.(?:\s*Reason:\s*(.{1,120}?)\.?)?$/i;
-  var mcCleanReason = function (v) { return String(v == null ? '' : v).replace(/\s+/g, ' ').replace(/[.\s]+$/, '').trim().slice(0, 100); };
+  var mcCleanReason = function (v) { return String(v == null ? '' : v).replace(/[<>]/g, '').replace(/\s+/g, ' ').replace(/[.\s]+$/, '').trim().slice(0, 100); }; // 0.6.2: no < > (they don't come back)
+  // 0.6.2 (review): the C.A. panel's group note in a note ("Individual participation and response:" is its own line)
+  var MC_GROUP_RE = /Individual participation and response\s*:/i;
   // The absence line in a note's text: { mark: 2 excused | 3 unexcused, reason } or null when the note says something else.
   var mcAbsence = function (text) { var m = attStrip(text).match(MC_ABS_RE); return m ? { mark: /^un/i.test(m[1]) ? 3 : 2, reason: m[2] ? m[2].trim() : '' } : null; };
   var mcAbsenceText = function (mark, reason) { var b = MC_ABS[mark] || '', r = mcCleanReason(reason); return b && r ? b + ' Reason: ' + r + '.' : b; };
-  // The last weekday before a day: Monday's is the Friday before. "YYYY-MM-DD" in and out.
+  // 0.6.2: the days the clinic is closed, the same list as Abigail's dashboard (Mendy's pick, 16 Dec 2026): New Year's
+  // Day, Memorial Day, July 4, Labor Day, Thanksgiving and the day after, Christmas Eve (weekdays only) and Christmas. A
+  // Saturday holiday is kept the Friday before, a Sunday one the Monday after.
+  function mcHolidays(y) {
+    var nth = function (mo, dow, n) { if (n > 0) { var f = new Date(Date.UTC(y, mo, 1)); return new Date(Date.UTC(y, mo, 1 + (dow - f.getUTCDay() + 7) % 7 + 7 * (n - 1))); } var l = new Date(Date.UTC(y, mo + 1, 0)); return new Date(Date.UTC(y, mo, l.getUTCDate() - (l.getUTCDay() - dow + 7) % 7)); };
+    var kept = function (d) { var w = d.getUTCDay(); if (w === 6) d.setUTCDate(d.getUTCDate() - 1); if (w === 0) d.setUTCDate(d.getUTCDate() + 1); return d; };
+    var iso = function (d) { return d.toISOString().slice(0, 10); };
+    var L = {}; L[iso(kept(new Date(Date.UTC(y, 0, 1))))] = 'New Year\'s Day'; L[iso(nth(4, 1, -1))] = 'Memorial Day'; L[iso(kept(new Date(Date.UTC(y, 6, 4))))] = 'Independence Day'; L[iso(nth(8, 1, 1))] = 'Labor Day';
+    var tg = nth(10, 4, 4); L[iso(tg)] = 'Thanksgiving'; L[iso(new Date(tg.getTime() + 864e5))] = 'the day after Thanksgiving';
+    var ce = new Date(Date.UTC(y, 11, 24)); if (ce.getUTCDay() > 0 && ce.getUTCDay() < 6) L[iso(ce)] = 'Christmas Eve';
+    L[iso(kept(new Date(Date.UTC(y, 11, 25))))] = 'Christmas';
+    return L;
+  }
+  var mcHoliday = function (iso) { var y = +String(iso || '').slice(0, 4); return y ? mcHolidays(y)[iso] || mcHolidays(y + 1)[iso] || '' : ''; };
+  // The last open weekday before a day: Monday's is the Friday before, and a holiday is skipped. "YYYY-MM-DD" in and out.
   var mcPrevWeekday = function (iso) {
     var m = String(iso || '').match(/^(\d{4})-(\d{2})-(\d{2})$/); if (!m) return '';
     var d = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3]));
-    do { d.setUTCDate(d.getUTCDate() - 1); } while (d.getUTCDay() === 0 || d.getUTCDay() === 6);
+    do { d.setUTCDate(d.getUTCDate() - 1); } while (d.getUTCDay() === 0 || d.getUTCDay() === 6 || mcHoliday(d.toISOString().slice(0, 10)));
     return d.toISOString().slice(0, 10);
   };
   // What one person's day needs. row: a joinAttendance row (mark, noteId, attended, charged, notOnCensus).
@@ -938,9 +954,14 @@
     var dcLine = dc ? 'Discharged ' + usDate(dc.date) + (dc.type ? ' (' + dc.type + ')' : '') + '.' : '';
     var longAway = !dc && awayBefore >= 2 ? ' Not here ' + (awayBefore + 1) + ' program days in a row. If they left, use Discharge a patient.' : '';
     if (row.notOnCensus) return Object.assign(out, { level: 'others', who: 'Mendy', text: 'In the group but not on the census that day.' });
+    // 0.6.2 (review): a note that couldn't be read isn't "no note".
+    if (note && note.error) return Object.assign(out, { level: 'you', text: 'Couldn\'t read the group note. Click Check again.' });
     if (row.mark === 1) {
       if (!note) return Object.assign(out, { level: 'others', who: 'Christy', text: 'Marked here, but no group note was found.' });
       if (note.eie) return Object.assign(out, { level: 'others', who: 'Christy', text: 'Marked here, but the note was entered in error.' });
+      // 0.6.2 (review): here, but the note still says absent (a mark changed from absent): Christy's step 2 writes the
+      // group note; once signed only Mendy can sort it out.
+      if (mcAbsence(note.text)) return Object.assign(out, { level: 'others', who: note.signed ? 'Mendy' : 'Christy', text: note.signed ? 'Here, but the signed note says absent.' : 'Here, but the note still says absent. Christy\'s step 2 writes the group note.' });
       if (note.signed) return Object.assign(out, { text: 'Here. Note signed.' + (dcLine ? ' ' + dcLine : '') });
       if (note.empty) return Object.assign(out, { level: 'others', who: 'Christy', text: 'Here. Note not written yet.' });
       return Object.assign(out, { level: 'others', who: 'Connie', text: 'Here. Note written, waiting for Connie to sign.' });
@@ -950,6 +971,10 @@
       if (!note) return Object.assign(out, { level: 'others', who: 'Christy', text: kind + ', but no note was found.' });
       if (note.eie) return Object.assign(out, { level: 'others', who: 'Christy', text: kind + ', but the note was entered in error.' });
       var ab = mcAbsence(note.text), why = ab && ab.mark === row.mark ? ab.reason : '';
+      // 0.6.2 (review): the note still holds the group note (marked absent after it was written), or says the other kind
+      // of absence: Christy's step 2 rewrites it. Picking a reason here would only race her.
+      if (!note.empty && MC_GROUP_RE.test(note.text)) return Object.assign(out, { level: 'others', who: note.signed ? 'Mendy' : 'Christy', text: note.signed ? kind + ', but the signed note still has the group note.' : kind + ', but the note still has the group note. Christy\'s step 2 changes it to the absence line.' });
+      if (ab && ab.mark !== row.mark) return Object.assign(out, { level: 'others', who: note.signed ? 'Mendy' : 'Christy', text: note.signed ? kind + ', but the signed note says ' + (ab.mark === 2 ? 'excused' : 'unexcused') + '.' : kind + ', but the note says ' + (ab.mark === 2 ? 'excused' : 'unexcused') + '. Christy\'s step 2 fixes the note.' });
       var own = !note.empty && !ab; // text someone wrote by hand: kept as it is
       out.reason = why;
       if (own) return Object.assign(out, { level: note.signed ? 'ok' : 'others', who: note.signed ? '' : 'Connie', text: kind + '. The note has its own wording' + (note.signed ? '.' : ', waiting for Connie to sign.') + (dcLine ? ' ' + dcLine : '') + longAway });
@@ -4182,8 +4207,9 @@ var MC = (function () {
     for (var p in sessions) rosters[p] = sessions[p].length === 1 ? parseSessionRoster(await getHtml('/groupsession/' + sessions[p][0].id + '/edit')) : [];
     var rows = { PHP: joinAttendance(enrolled, attended, rosters.PHP, 'PHP'), IOP: joinAttendance(enrolled, attended, rosters.IOP, 'IOP') };
     // Client ids for people not on the group list (from the census as it is now), so they can be added and marked.
-    var ids = {}; (res[4].data || []).forEach(function (r) { if (/cross\s*hope/i.test(String(r.location || ''))) ids[attNameKey(r.lnamefname)] = { clientId: Number(r.client_id), inquiryId: Number(r.inquiry_id) }; });
-    ['PHP', 'IOP'].forEach(function (pg) { rows[pg].forEach(function (r) { if (!r.clientId && ids[r.key]) { r.clientId = ids[r.key].clientId; r.inquiryId = ids[r.key].inquiryId; } if (!r.inquiryId && ids[r.key]) r.inquiryId = ids[r.key].inquiryId; }); });
+    // 0.6.2 (review): a name two people share on the census is never matched (the wrong person could be marked).
+    var ids = {}; (res[4].data || []).forEach(function (r) { if (/cross\s*hope/i.test(String(r.location || ''))) { var k = attNameKey(r.lnamefname), v = { clientId: Number(r.client_id), inquiryId: Number(r.inquiry_id) }; ids[k] = ids[k] && ids[k].clientId !== v.clientId ? { dup: true } : v; } });
+    ['PHP', 'IOP'].forEach(function (pg) { rows[pg].forEach(function (r) { var x = ids[r.key]; if (x && x.dup) { r.dupName = true; return; } if (!r.clientId && x) { r.clientId = x.clientId; r.inquiryId = x.inquiryId; } if (!r.inquiryId && x) r.inquiryId = x.inquiryId; }); });
     // Discharges dated that day or later, by name.
     var dcs = {}; (res[3].data || []).forEach(function (r) { var k = attNameKey(attStrip(r.clientlink)); var d = isoDate(attStrip(r.datedischarge)); if (k && d && (!dcs[k] || d < dcs[k].date)) dcs[k] = { date: d, type: attStrip(r.dctype).replace(/^discharge\s+/i, '') }; });
     // The two program days before: on the census and not marked attended.
@@ -4206,7 +4232,7 @@ var MC = (function () {
     Object.assign(state, r); return true;
   }
   function statusOf(r) {
-    var n = r.noteId ? state.notes[r.noteId] : null; if (n && n.error) n = null;
+    var n = r.noteId ? state.notes[r.noteId] : null; // 0.6.2: a note that couldn't be read says so (n.error)
     return mcStatus(r, n, state.dcs[r.key] || null, state.away[r.key] || 0, state.day);
   }
   function find(p, key) { return (state.rows[p] || []).filter(function (r) { return r.key === key; })[0]; }
@@ -4256,7 +4282,7 @@ var MC = (function () {
     // 0.6.1 (live test 17 Dec 2026): a weekend lists everyone on the census as not marked. Say so instead of leaving 30 items.
     var wd = new Date(state.day + 'T12:00:00').getDay(), wkend = wd === 0 || wd === 6;
     var html = '<div id="chot-mc-day" data-day="' + esc(state.day) + '" style="margin-top:6px">Checking <b>' + esc(usDate(state.day)) + '</b></div>' +
-      (wkend ? '<div id="chot-mc-weekend" style="margin-top:8px;padding:8px 10px;border-radius:8px;background:#eff6ff;border:1px solid #93c5fd;color:#1e3a8a">That day is a ' + (wd === 0 ? 'Sunday' : 'Saturday') + '. The clinic doesn\'t run groups on weekends, so nobody needs to be marked. Pick a weekday.</div>' : '') + head;
+      (wkend || mcHoliday(state.day) ? '<div id="chot-mc-weekend" style="margin-top:8px;padding:8px 10px;border-radius:8px;background:#eff6ff;border:1px solid #93c5fd;color:#1e3a8a">' + (wkend ? 'That day is a ' + (wd === 0 ? 'Sunday' : 'Saturday') + '. The clinic doesn\'t run groups on weekends' : 'That day is ' + esc(mcHoliday(state.day)) + '. The clinic is closed') + ', so nobody needs to be marked. Pick another day.</div>' : '') + head;
     html += state.msg ? '<div id="chot-mc-msg" style="position:sticky;top:-16px;z-index:2;margin:8px 0;padding:8px 10px;border-radius:8px;background:#f1f5f9;border:2px solid ' + COLOR + '">' + state.msg + '</div>' : '';
     ['PHP', 'IOP'].forEach(function (p) {
       var rows = state.rows[p] || [], s = state.sessions[p] || [];
@@ -4308,6 +4334,7 @@ var MC = (function () {
     if (sid && info.gsid && Number(info.gsid) !== Number(sid)) return 'The note belongs to another group. Nothing was changed. Tell Mendy.';
     var ab = mcAbsence(info.text);
     if (!info.empty && !ab) return 'The note has its own wording, so it wasn\'t changed. Open it and add the reason by hand.';
+    if (ab && ab.mark !== mark) return 'The note says ' + (ab.mark === 2 ? 'excused' : 'unexcused') + ' but the group says ' + (mark === 2 ? 'excused' : 'unexcused') + '. Nothing was changed. Christy\'s step 2 fixes the note.'; // 0.6.2
     var want = mcAbsenceText(mark, reason);
     if (ab && attStrip(info.text) === attStrip(want) && info.part === 'N/A') return '';
     var fd = new FormData(info.form);
@@ -4323,10 +4350,20 @@ var MC = (function () {
     return '';
   }
   async function saveReason(p, key, reason) {
-    if (state.running) return;
+    if (state.running) { state.msg = 'Still saving. Wait a moment, then pick again.'; draw(); return; } // 0.6.2: said, not silent
     state.running = true;
     try {
-      var r = find(p, key); if (!r) return;
+      var r0 = find(p, key); if (!r0) return;
+      // 0.6.2 (review): what her list showed. The note and the group are read again, and nothing is written when either
+      // changed since (Christy may have changed the mark or the reason after the list loaded).
+      var seen = r0.noteId && state.notes[r0.noteId] ? attStrip(state.notes[r0.noteId].text) : null;
+      state.msg = 'Checking LightningStep...'; draw();
+      if (!(await reload())) { state.msg = 'The day changed while checking. Nothing was saved.'; draw(); return; }
+      var r = find(p, key), now = r && r.noteId ? state.notes[r.noteId] : null;
+      if (!r || r.mark !== r0.mark || r.noteId !== r0.noteId || !now || now.error || seen === null || attStrip(now.text) !== seen) {
+        state.msg = '<span style="color:#b45309">' + esc(r0.short) + ' was changed by someone else after this list loaded. Nothing was saved. The list now shows what LightningStep has: pick again if the reason still needs changing.</span>'; draw(); return;
+      }
+      var sx = statusOf(r); if (!sx.canReason) { state.msg = '<span style="color:#b45309">' + esc(r.short) + ': ' + esc(sx.text) + ' Nothing was saved.</span>'; draw(); return; }
       state.msg = 'Saving the reason for ' + esc(r.short) + '...'; draw();
       var s = (state.sessions[p] || []); if (s.length !== 1) { state.msg = '<span style="color:#b91c1c">There isn\'t exactly one ' + p + ' group that day. Nothing was saved. Tell Mendy.</span>'; draw(); return; }
       var e = await writeAbsence(r.noteId, r.mark, reason, s[0].id, 'Save the absence reason on the note');
@@ -4339,8 +4376,10 @@ var MC = (function () {
   }
   // Marks someone nobody marked as absent in that day's group, then writes the absence line with the reason.
   async function markAbsent(p, key, t) {
-    if (state.running) return;
+    if (state.running) { state.msg = 'Still saving. Wait a moment.'; draw(); return; }
     var r0 = find(p, key); if (!r0) return;
+    if (state.day >= todayCT()) { alert('Today\'s group is Christy\'s to mark while it runs. Check today\'s list tomorrow morning.'); return; } // 0.6.2 (review)
+    if (r0.dupName) { alert('Two people on the census have the name ' + r0.short + ', so this can\'t tell which one. Ask Christy to mark them in the group.'); return; } // 0.6.2 (review)
     var reason = (state.pending || {})[p + key] || '';
     if (reason && (MC_REASONS[t === 2 ? 3 : 2] || []).indexOf(reason) >= 0) { alert('"' + reason + '" is ' + (t === 2 ? 'a not-excused' : 'an excused') + ' reason. Click ' + (t === 2 ? 'Absent unexcused' : 'Absent excused') + ', or pick another reason.'); return; }
     var dayUs = usDate(state.day);
@@ -4353,6 +4392,8 @@ var MC = (function () {
       var r = find(p, key), s = state.sessions[p] || [];
       if (!r) { state.msg = esc(r0.short) + ' isn\'t on the list anymore. Nothing was saved.'; draw(); return; }
       if (r.mark) { state.msg = esc(r.short) + ' was marked meanwhile (' + esc(ATT_MARK[r.mark]) + '). Nothing was changed.'; draw(); return; }
+      if (r.dupName) { state.msg = '<span style="color:#b45309">Two people on the census have the name ' + esc(r.short) + '. Nothing was saved. Ask Christy.</span>'; draw(); return; }
+      var sm = statusOf(r); if (!sm.canMark) { state.msg = '<span style="color:#b45309">' + esc(r.short) + ': ' + esc(sm.text) + ' Nothing was saved.</span>'; draw(); return; } // 0.6.2 (review): not on the census, discharged that day
       if (r.attended) { state.msg = esc(r.short) + ' was checked in that day. Ask Christy instead of marking them absent.'; draw(); return; }
       if (r.charged) { state.msg = esc(r.short) + '\'s day is billed. Tell Malky and Mendy.'; draw(); return; }
       if (s.length !== 1) { state.msg = '<span style="color:#b91c1c">There isn\'t exactly one ' + p + ' group that day. Nothing was saved. Tell Mendy.</span>'; draw(); return; }
@@ -4423,7 +4464,7 @@ var MC = (function () {
         parsePayerRows: parsePayerRows, parsePayerView: parsePayerView, parseEmergency: parseEmergency,
         pickPrimaryDiagnosis: pickPrimaryDiagnosis, parseConsents: parseConsents, pickNextAppointment: pickNextAppointment,
         leftPage: leftPage,
-        mcAbsence: mcAbsence, mcAbsenceText: mcAbsenceText, mcPrevWeekday: mcPrevWeekday, mcStatus: mcStatus, mcAwayBefore: mcAwayBefore, mcCleanReason: mcCleanReason, MC_REASONS: MC_REASONS,
+        mcAbsence: mcAbsence, mcAbsenceText: mcAbsenceText, mcPrevWeekday: mcPrevWeekday, mcStatus: mcStatus, mcAwayBefore: mcAwayBefore, mcCleanReason: mcCleanReason, mcHoliday: mcHoliday, MC_REASONS: MC_REASONS,
         attNameKey: attNameKey, attShort: attShort, attProgram: attProgram, parseEnrolledRows: parseEnrolledRows, parseAttendedRows: parseAttendedRows, pickSessions: pickSessions, parseSessionRoster: parseSessionRoster, joinAttendance: joinAttendance, admissionStartedAfter: admissionStartedAfter, ATT_PROGRAMS: ATT_PROGRAMS,
         practiceOn: practiceOn, guard: guard, isWrite: isWrite, savesWhenOpened: savesWhenOpened, fieldNames: fieldNames, chotFetch: chotFetch, press: press, guardOpen: guardOpen
       };

@@ -287,3 +287,24 @@ test('morning check: the discharges list is a read in practice mode', () => {
   assert.strictEqual(T.isWrite('POST', '/groupsession/markattendii'), true);
   assert.strictEqual(T.isWrite('GET', '/groupnote/5/edit'), false);
 });
+
+test('Morning check 0.6.2 (review): who fixes what, unread notes, closed days, typed reasons', () => {
+  const day = '2026-12-16', abs = (k, r) => 'Client was absent from group today (' + k + ').' + (r ? ' Reason: ' + r + '.' : '');
+  const S = (row, note) => T.mcStatus(Object.assign({ key: 'k', mark: 0 }, row), note, null, 0, day);
+  // here, but the note still says absent
+  let s = S({ mark: 1 }, { signed: false, empty: false, text: abs('excused', 'Hospital') }); assert.strictEqual(s.who, 'Christy'); assert.strictEqual(s.level, 'others');
+  s = S({ mark: 1 }, { signed: true, empty: false, text: abs('excused') }); assert.strictEqual(s.who, 'Mendy');
+  // a note that couldn't be read is not "no note"
+  s = S({ mark: 2, noteId: 5 }, { error: 'LightningStep didn\'t show note 5.' }); assert.strictEqual(s.level, 'you'); assert.ok(/Couldn't read/.test(s.text)); assert.strictEqual(s.canReason, false);
+  // absent, but the note still holds the group note: Christy's step 2 rewrites it
+  s = S({ mark: 2 }, { signed: false, empty: false, text: 'The group practiced two coping skills.\n\nIndividual participation and response: Shared one.' }); assert.strictEqual(s.who, 'Christy'); assert.strictEqual(s.canReason, false);
+  // the note says the other kind of absence: no pick here
+  s = S({ mark: 3 }, { signed: false, empty: false, text: abs('excused', 'Hospital') }); assert.strictEqual(s.who, 'Christy'); assert.strictEqual(s.canReason, false);
+  s = S({ mark: 3 }, { signed: false, empty: false, text: abs('unexcused') }); assert.strictEqual(s.canReason, true); assert.strictEqual(s.level, 'you');
+  // closed days
+  assert.strictEqual(T.mcHoliday('2026-11-26'), 'Thanksgiving'); assert.strictEqual(T.mcHoliday('2026-07-03'), 'Independence Day'); assert.strictEqual(T.mcHoliday('2026-12-16'), '');
+  assert.strictEqual(T.mcPrevWeekday('2026-11-30'), '2026-11-25'); // Monday after Thanksgiving: Wednesday
+  assert.strictEqual(T.mcPrevWeekday('2026-12-28'), '2026-12-23'); // Christmas Eve and Christmas skipped
+  // < > never reach the note (LightningStep's page drops them)
+  assert.strictEqual(T.mcCleanReason('<3 hrs late>.'), '3 hrs late');
+});

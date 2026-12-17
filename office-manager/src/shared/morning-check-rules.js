@@ -7,15 +7,31 @@
   var MC_REASONS = { 2: ['Sick or medical', 'Hospital', 'Court or legal', 'Family emergency', 'Transportation', 'Work'], 3: ['No call, no show', 'Left early', 'Refused group'] };
   var MC_ABS = { 2: 'Client was absent from group today (excused).', 3: 'Client was absent from group today (unexcused).' };
   var MC_ABS_RE = /^Client was absent from group today \((excused|unexcused)\)\.(?:\s*Reason:\s*(.{1,120}?)\.?)?$/i;
-  var mcCleanReason = function (v) { return String(v == null ? '' : v).replace(/\s+/g, ' ').replace(/[.\s]+$/, '').trim().slice(0, 100); };
+  var mcCleanReason = function (v) { return String(v == null ? '' : v).replace(/[<>]/g, '').replace(/\s+/g, ' ').replace(/[.\s]+$/, '').trim().slice(0, 100); }; // 0.6.2: no < > (they don't come back)
+  // 0.6.2 (review): the C.A. panel's group note in a note ("Individual participation and response:" is its own line)
+  var MC_GROUP_RE = /Individual participation and response\s*:/i;
   // The absence line in a note's text: { mark: 2 excused | 3 unexcused, reason } or null when the note says something else.
   var mcAbsence = function (text) { var m = attStrip(text).match(MC_ABS_RE); return m ? { mark: /^un/i.test(m[1]) ? 3 : 2, reason: m[2] ? m[2].trim() : '' } : null; };
   var mcAbsenceText = function (mark, reason) { var b = MC_ABS[mark] || '', r = mcCleanReason(reason); return b && r ? b + ' Reason: ' + r + '.' : b; };
-  // The last weekday before a day: Monday's is the Friday before. "YYYY-MM-DD" in and out.
+  // 0.6.2: the days the clinic is closed, the same list as Abigail's dashboard (Mendy's pick, 16 Dec 2026): New Year's
+  // Day, Memorial Day, July 4, Labor Day, Thanksgiving and the day after, Christmas Eve (weekdays only) and Christmas. A
+  // Saturday holiday is kept the Friday before, a Sunday one the Monday after.
+  function mcHolidays(y) {
+    var nth = function (mo, dow, n) { if (n > 0) { var f = new Date(Date.UTC(y, mo, 1)); return new Date(Date.UTC(y, mo, 1 + (dow - f.getUTCDay() + 7) % 7 + 7 * (n - 1))); } var l = new Date(Date.UTC(y, mo + 1, 0)); return new Date(Date.UTC(y, mo, l.getUTCDate() - (l.getUTCDay() - dow + 7) % 7)); };
+    var kept = function (d) { var w = d.getUTCDay(); if (w === 6) d.setUTCDate(d.getUTCDate() - 1); if (w === 0) d.setUTCDate(d.getUTCDate() + 1); return d; };
+    var iso = function (d) { return d.toISOString().slice(0, 10); };
+    var L = {}; L[iso(kept(new Date(Date.UTC(y, 0, 1))))] = 'New Year\'s Day'; L[iso(nth(4, 1, -1))] = 'Memorial Day'; L[iso(kept(new Date(Date.UTC(y, 6, 4))))] = 'Independence Day'; L[iso(nth(8, 1, 1))] = 'Labor Day';
+    var tg = nth(10, 4, 4); L[iso(tg)] = 'Thanksgiving'; L[iso(new Date(tg.getTime() + 864e5))] = 'the day after Thanksgiving';
+    var ce = new Date(Date.UTC(y, 11, 24)); if (ce.getUTCDay() > 0 && ce.getUTCDay() < 6) L[iso(ce)] = 'Christmas Eve';
+    L[iso(kept(new Date(Date.UTC(y, 11, 25))))] = 'Christmas';
+    return L;
+  }
+  var mcHoliday = function (iso) { var y = +String(iso || '').slice(0, 4); return y ? mcHolidays(y)[iso] || mcHolidays(y + 1)[iso] || '' : ''; };
+  // The last open weekday before a day: Monday's is the Friday before, and a holiday is skipped. "YYYY-MM-DD" in and out.
   var mcPrevWeekday = function (iso) {
     var m = String(iso || '').match(/^(\d{4})-(\d{2})-(\d{2})$/); if (!m) return '';
     var d = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3]));
-    do { d.setUTCDate(d.getUTCDate() - 1); } while (d.getUTCDay() === 0 || d.getUTCDay() === 6);
+    do { d.setUTCDate(d.getUTCDate() - 1); } while (d.getUTCDay() === 0 || d.getUTCDay() === 6 || mcHoliday(d.toISOString().slice(0, 10)));
     return d.toISOString().slice(0, 10);
   };
   // What one person's day needs. row: a joinAttendance row (mark, noteId, attended, charged, notOnCensus).
@@ -29,9 +45,14 @@
     var dcLine = dc ? 'Discharged ' + usDate(dc.date) + (dc.type ? ' (' + dc.type + ')' : '') + '.' : '';
     var longAway = !dc && awayBefore >= 2 ? ' Not here ' + (awayBefore + 1) + ' program days in a row. If they left, use Discharge a patient.' : '';
     if (row.notOnCensus) return Object.assign(out, { level: 'others', who: 'Mendy', text: 'In the group but not on the census that day.' });
+    // 0.6.2 (review): a note that couldn't be read isn't "no note".
+    if (note && note.error) return Object.assign(out, { level: 'you', text: 'Couldn\'t read the group note. Click Check again.' });
     if (row.mark === 1) {
       if (!note) return Object.assign(out, { level: 'others', who: 'Christy', text: 'Marked here, but no group note was found.' });
       if (note.eie) return Object.assign(out, { level: 'others', who: 'Christy', text: 'Marked here, but the note was entered in error.' });
+      // 0.6.2 (review): here, but the note still says absent (a mark changed from absent): Christy's step 2 writes the
+      // group note; once signed only Mendy can sort it out.
+      if (mcAbsence(note.text)) return Object.assign(out, { level: 'others', who: note.signed ? 'Mendy' : 'Christy', text: note.signed ? 'Here, but the signed note says absent.' : 'Here, but the note still says absent. Christy\'s step 2 writes the group note.' });
       if (note.signed) return Object.assign(out, { text: 'Here. Note signed.' + (dcLine ? ' ' + dcLine : '') });
       if (note.empty) return Object.assign(out, { level: 'others', who: 'Christy', text: 'Here. Note not written yet.' });
       return Object.assign(out, { level: 'others', who: 'Connie', text: 'Here. Note written, waiting for Connie to sign.' });
@@ -41,6 +62,10 @@
       if (!note) return Object.assign(out, { level: 'others', who: 'Christy', text: kind + ', but no note was found.' });
       if (note.eie) return Object.assign(out, { level: 'others', who: 'Christy', text: kind + ', but the note was entered in error.' });
       var ab = mcAbsence(note.text), why = ab && ab.mark === row.mark ? ab.reason : '';
+      // 0.6.2 (review): the note still holds the group note (marked absent after it was written), or says the other kind
+      // of absence: Christy's step 2 rewrites it. Picking a reason here would only race her.
+      if (!note.empty && MC_GROUP_RE.test(note.text)) return Object.assign(out, { level: 'others', who: note.signed ? 'Mendy' : 'Christy', text: note.signed ? kind + ', but the signed note still has the group note.' : kind + ', but the note still has the group note. Christy\'s step 2 changes it to the absence line.' });
+      if (ab && ab.mark !== row.mark) return Object.assign(out, { level: 'others', who: note.signed ? 'Mendy' : 'Christy', text: note.signed ? kind + ', but the signed note says ' + (ab.mark === 2 ? 'excused' : 'unexcused') + '.' : kind + ', but the note says ' + (ab.mark === 2 ? 'excused' : 'unexcused') + '. Christy\'s step 2 fixes the note.' });
       var own = !note.empty && !ab; // text someone wrote by hand: kept as it is
       out.reason = why;
       if (own) return Object.assign(out, { level: note.signed ? 'ok' : 'others', who: note.signed ? '' : 'Connie', text: kind + '. The note has its own wording' + (note.signed ? '.' : ', waiting for Connie to sign.') + (dcLine ? ' ' + dcLine : '') + longAway });

@@ -15,6 +15,7 @@ office-manager/
     tools/                        one part per button
   tests/rules.test.js             node tests for the shared parts (made-up data only)
   tests/mock_attendance.py        Playwright practice test of Attendance against a fake LightningStep
+  tests/mock_morning.py           Playwright practice test of Morning check against a fake LightningStep
   tests/mock_discharge.py         Playwright practice test of Discharge a patient and the kept typing (0.5.0)
   tests/mock_dblclick.py          Playwright practice test of the double-click guard (0.5.2)
   docs/CHANGES.md                 what changed in each version
@@ -36,9 +37,11 @@ office-manager/
 | `src/shared/chart-rules.js` | Chart check's rules (`evaluateChart`). Today's list uses the same rules |
 | `src/shared/pdf-reader.js` | Reads the prescreen PDF with no outside code |
 | `src/shared/attendance-rules.js` | Reads the Attendance page's lists, the day's group sessions and a session's list (marks, notes); joins them by name. The same code is in LS Forms 2.4.0 |
+| `src/shared/morning-check-rules.js` | Morning check's rules: the absence line and its reason, the last weekday, what each person needs (tested) |
 | `src/tools/new-patient.js` | **New patient**: inquiry (with How did you hear and the referral source), insurance, admission, allergies, emergency contact |
 | `src/tools/todays-list.js` | **Today's list** (read only): admitted PHP, IOP and OP patients who still need insurance verified, an emergency contact or consents |
 | `src/tools/attendance.js` | **Attendance**: front-desk check-in for PHP and IOP (and Undo) |
+| `src/tools/morning-check.js` | **Morning check**: the last weekday's PHP and IOP list; pick an absence reason, mark someone nobody marked as absent |
 | `src/tools/chart-check.js` | **Chart check** (read only): what one chart still needs |
 | `src/tools/insurance.js` | **Insurance**: a changed insurance, from the newest VOB |
 | `src/tools/verify-insurance.js` | **Verify insurance**: marks a Pending insurance Verified when the VOB is done |
@@ -54,6 +57,7 @@ office-manager/
 | New patient | census, open inquiries (duplicate check), referral source search `/cm/searchcmperson` | `/ice/create` (inquiry, How did you hear, referral source), `/payor/create/<inq>/<ep>`, `/admission/create/<inq>`, allergies on the chart, `/contact/create/<inq>` |
 | Today's list | census, each chart's insurance table and emergency box, admissions list, consent list (every episode) | nothing |
 | Attendance | `/attendance/enrolleddatatable` and `/attendance/attendeddatatable` (the Attendance page's lists), `/groupsession/listsupervisor` (the day's groups), `/groupsession/<id>/edit` (who is on the group list, Connie's marks), today's census | `POST /attendance/markattended` (Check in), `DELETE /attendance/unmarkattended/<census id>` (Undo), `POST /groupsession/enrollclient` (adds a missing patient to the group list) |
+| Morning check | Reads: the Attendance page's lists (the day and the two program days before), `/groupsession/listsupervisor`, `/groupsession/<id>/edit`, each group note's page `/groupnote/<id>/edit`, `/dbadmission/findDischarges`, `/home/census`, `/admission/getadmissionsdatatable`. Saves: the absence note (the note's own form: `data` and `participation` N/A), `/groupsession/enrollclient`, `/groupsession/markattendii` (2 or 3 only) |
 | Chart check | the same, plus allergies, diagnosis, appointments | nothing |
 | Insurance | census, the chart's insurance table | `/payor/create/<inq>/<ep>`, the old insurance's `/payor/<id>/edit` |
 | Verify insurance | the chart's insurance table, the insurance's own page | `/payor/<id>/edit` (status Verified, the verified box, status note, Additional Information, rep, call reference) |
@@ -67,7 +71,7 @@ Every save goes through `src/core/practice-mode.js`. With practice mode on (Help
 
 1. Edit the part in `src/`. Never edit `office-manager.user.js` by hand.
 2. For a new version, change `@version` and `VERSION` in `src/core/header.js` (build.js stops if they differ).
-3. `node office-manager/build.js`, then `cd office-manager && npm test`, then `python3 tests/mock_attendance.py`, `python3 tests/mock_discharge.py` and `python3 tests/mock_dblclick.py` (all print VERIFY: PASS).
+3. `node office-manager/build.js`, then `cd office-manager && npm test`, then `python3 tests/mock_attendance.py`, `python3 tests/mock_discharge.py`, `python3 tests/mock_dblclick.py` and `python3 tests/mock_morning.py` (all print VERIFY: PASS).
 4. Test the built file on a **Demo** patient in LightningStep before it goes to `main`: load it in a signed-in tab with `fetch` of the branch's raw file and `eval`, as in the 0.3.0 test.
 5. Add a line to `docs/CHANGES.md`. Push to `main`. Tampermonkey on the office manager's Chrome and Edge picks it up on its next update check, or at once with Tampermonkey > Utilities > Check for userscript updates.
 

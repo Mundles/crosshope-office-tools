@@ -16,6 +16,7 @@ office-manager/
   tests/rules.test.js             node tests for the shared parts (made-up data only)
   tests/mock_attendance.py        Playwright practice test of Attendance against a fake LightningStep
   tests/mock_morning.py           Playwright practice test of Morning check against a fake LightningStep
+  tests/mock_morning_stale.py     Morning check: a list that went stale (Christy changed the mark or reason) writes nothing
   tests/mock_discharge.py         Playwright practice test of Discharge a patient and the kept typing (0.5.0)
   tests/mock_dblclick.py          Playwright practice test of the double-click guard (0.5.2)
   docs/CHANGES.md                 what changed in each version
@@ -71,7 +72,7 @@ Every save goes through `src/core/practice-mode.js`. With practice mode on (Help
 
 1. Edit the part in `src/`. Never edit `office-manager.user.js` by hand.
 2. For a new version, change `@version` and `VERSION` in `src/core/header.js` (build.js stops if they differ).
-3. `node office-manager/build.js`, then `cd office-manager && npm test`, then `python3 tests/mock_attendance.py`, `python3 tests/mock_discharge.py`, `python3 tests/mock_dblclick.py` and `python3 tests/mock_morning.py` (all print VERIFY: PASS).
+3. `node office-manager/build.js`, then `cd office-manager && npm test`, then `python3 tests/mock_attendance.py`, `python3 tests/mock_discharge.py`, `python3 tests/mock_dblclick.py` `python3 tests/mock_morning.py` and `python3 tests/mock_morning_stale.py` (all print VERIFY: PASS).
 4. Test the built file on a **Demo** patient in LightningStep before it goes to `main`: load it in a signed-in tab with `fetch` of the branch's raw file and `eval`, as in the 0.3.0 test.
 5. Add a line to `docs/CHANGES.md`. Push to `main`. Tampermonkey on the office manager's Chrome and Edge picks it up on its next update check, or at once with Tampermonkey > Utilities > Check for userscript updates.
 

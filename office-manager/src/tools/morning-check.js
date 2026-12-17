@@ -138,7 +138,10 @@ var MC = (function () {
       : '<div style="margin-top:8px;padding:10px;border-radius:8px;background:#fffbeb;border:2px solid ' + COLOR + '"><b>' + (c.total - c.ok) + ' of ' + c.total + ' still need something.</b> ' +
         [c.you ? 'You: ' + c.you : '', c.Christy ? 'Christy: ' + c.Christy : '', c.Connie ? 'Connie: ' + c.Connie : '', c.Mendy ? 'Mendy: ' + c.Mendy : ''].filter(Boolean).join(' · ') +
         (c.Christy || c.Connie ? ' <button type="button" id="chot-mc-copy" style="margin-left:6px;padding:3px 10px;border-radius:6px;border:1px solid #1d4ed8;background:#fff;color:#1d4ed8;cursor:pointer">Copy the list for Teams</button>' : '') + '</div>';
-    var html = '<div id="chot-mc-day" data-day="' + esc(state.day) + '" style="margin-top:6px">Checking <b>' + esc(usDate(state.day)) + '</b></div>' + head;
+    // 0.6.1 (live test 17 Dec 2026): a weekend lists everyone on the census as not marked. Say so instead of leaving 30 items.
+    var wd = new Date(state.day + 'T12:00:00').getDay(), wkend = wd === 0 || wd === 6;
+    var html = '<div id="chot-mc-day" data-day="' + esc(state.day) + '" style="margin-top:6px">Checking <b>' + esc(usDate(state.day)) + '</b></div>' +
+      (wkend ? '<div id="chot-mc-weekend" style="margin-top:8px;padding:8px 10px;border-radius:8px;background:#eff6ff;border:1px solid #93c5fd;color:#1e3a8a">That day is a ' + (wd === 0 ? 'Sunday' : 'Saturday') + '. The clinic doesn\'t run groups on weekends, so nobody needs to be marked. Pick a weekday.</div>' : '') + head;
     html += state.msg ? '<div id="chot-mc-msg" style="position:sticky;top:-16px;z-index:2;margin:8px 0;padding:8px 10px;border-radius:8px;background:#f1f5f9;border:2px solid ' + COLOR + '">' + state.msg + '</div>' : '';
     ['PHP', 'IOP'].forEach(function (p) {
       var rows = state.rows[p] || [], s = state.sessions[p] || [];

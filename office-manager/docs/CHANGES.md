@@ -1,5 +1,9 @@
 # Office Tools: changes
 
+## 0.6.1 (17 Dec 2026)
+- Morning check: a Saturday or Sunday says the clinic doesn't run groups on weekends (live test on a Sunday practice group listed all 30 census patients as not marked).
+- Live test on LightningStep (Demo W., practice IOP group 12/13): picking a reason, typing Other, marking someone nobody marked (with the excused/not-excused check) and reading back Christy's change all worked.
+
 ## 0.6.0 (17 Dec 2026): Morning check
 Abigail's ask, through Mendy (17 Dec): each morning Tamara checks yesterday's PHP and IOP attendance so the CEO dashboard is right. Mendy's decisions: Tamara does it each morning for the last weekday; reasons live in LightningStep only, on the absence note; the C.A. picks the reason when she marks someone absent (LS Forms / C.A. Tools 2.9.0); Tamara marks anyone nobody marked herself.
 

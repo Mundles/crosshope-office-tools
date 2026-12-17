@@ -5,7 +5,7 @@
 - The note's own excused/unexcused must match the group mark, or nothing is written (Christy's step 2 fixes the note).
 - Who fixes what: here but the note says absent goes to Christy (Mendy if signed); an absence whose note still holds the group note goes to Christy; a note that couldn't be read says "Click Check again" instead of "no note".
 - Mark absent: refused for today (Christy marks the group while it runs), for a name two people share on the census, and when the re-read shows the row can't be marked (not on the census, discharged that day).
-- Closed days: the clinic holidays (same list as Abigail's dashboard) are skipped when it opens on the last weekday and when counting days in a row away; a holiday picked by hand says the clinic was closed.
+- Closed days: the clinic holidays (same list as Abigail's dashboard; Christmas on a Saturday closes Thursday the 23rd and Friday the 24th, Mendy, 17 Dec) are skipped when it opens on the last weekday and when counting days in a row away; a holiday picked by hand says the clinic was closed.
 - A pick while one is saving says "Still saving" instead of nothing. Typed reasons drop < and > (LightningStep's page cuts them out).
 
 ## 0.6.1 (17 Dec 2026)

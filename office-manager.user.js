@@ -931,7 +931,8 @@
     var iso = function (d) { return d.toISOString().slice(0, 10); };
     var L = {}; L[iso(kept(new Date(Date.UTC(y, 0, 1))))] = 'New Year\'s Day'; L[iso(nth(4, 1, -1))] = 'Memorial Day'; L[iso(kept(new Date(Date.UTC(y, 6, 4))))] = 'Independence Day'; L[iso(nth(8, 1, 1))] = 'Labor Day';
     var tg = nth(10, 4, 4); L[iso(tg)] = 'Thanksgiving'; L[iso(new Date(tg.getTime() + 864e5))] = 'the day after Thanksgiving';
-    var ce = new Date(Date.UTC(y, 11, 24)); if (ce.getUTCDay() > 0 && ce.getUTCDay() < 6) L[iso(ce)] = 'Christmas Eve';
+    // Mendy, 17 Dec 2026: Christmas on a Saturday is kept Friday the 24th and Christmas Eve moves to Thursday the 23rd.
+    var ce = new Date(Date.UTC(y, 11, 24)); if (new Date(Date.UTC(y, 11, 25)).getUTCDay() === 6) L[iso(new Date(Date.UTC(y, 11, 23)))] = 'Christmas Eve'; else if (ce.getUTCDay() > 0 && ce.getUTCDay() < 6) L[iso(ce)] = 'Christmas Eve';
     L[iso(kept(new Date(Date.UTC(y, 11, 25))))] = 'Christmas';
     return L;
   }

@@ -111,6 +111,8 @@ def run():
         R['banner'] = pg.inner_text('#chot-mc-body').split('\n')[1]
         for w in ['Pat P.', 'Bea S.', 'Cal M.', 'Dee T.', 'Eve E.', 'Fay F.', 'Gil P.', 'Hal D.']: R[w] = status_of(pg, w)
         R['reason_boxes'] = pg.eval_on_selector_all('#chot-mc select[data-reason]', 'es => es.map(e => e.dataset.reason)')
+        # 0.6.3: the away reasons are on the list
+        R['cal_options'] = pg.eval_on_selector_all('#chot-mc select[data-reason="cal|mockperson"] option', 'es => es.map(e => e.textContent)')
         # Cal: pick the reason on his unsigned absence note
         n0 = len(S['calls'])
         pg.select_option('#chot-mc select[data-reason="cal|mockperson"]', 'Hospital'); pg.wait_for_timeout(2500)
@@ -148,6 +150,8 @@ def run():
     if 'Not here 3 program days in a row' not in (R['Gil P.'] or ''): bad.append('Gil not flagged for 3 days away')
     if 'already signed' not in (R['Dee T.'] or ''): bad.append('Dee signed note not said')
     if 'dee|testcase' in R['reason_boxes']: bad.append('a reason box on a signed note')
+    for w in ['Psychiatric or detox stay', 'Jail or lockup', 'Out of town (family visit)']:
+        if w not in R['cal_options']: bad.append('away reason %r missing from the list: %s' % (w, R['cal_options']))
     if R['cal_note'] != ABS + ' (excused). Reason: Hospital.' or R['cal_part'] != 'N/A': bad.append('Cal note %r %r' % (R['cal_note'], R['cal_part']))
     if R['cal_writes'] != [('POST', '/groupnote/7003')]: bad.append('Cal writes %s' % R['cal_writes'])
     if R['eve_mark'] != 2 or R['eve_note'] != ABS + ' (excused). Reason: Work.': bad.append('Eve %s %r' % (R['eve_mark'], R['eve_note']))

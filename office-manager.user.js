@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         CrossHope Office Tools
 // @namespace    https://crosshopetreatment.com/office-tools
-// @version      0.6.2
-// @description  CrossHope office helpers for LightningStep: New patient (PHP, IOP or Outpatient, from the Teams VOB), Chart check, Insurance (a changed insurance), Verify insurance, Emergency contact, Today's list, Attendance (check in), Morning check (the last weekday's PHP and IOP list: absences and their reasons, notes, discharges), Discharge, ROI, New letter (CrossHope letterhead in Word) and Help.
+// @version      0.6.3
+// @description  CrossHope office helpers for LightningStep: New patient (PHP, IOP or Outpatient, from the Teams VOB), Chart check, Insurance (a changed insurance), Verify insurance, Emergency contact, Today's list, Attendance (check in), Morning check (the last weekday's PHP and IOP list: absences and their reasons, notes, discharges), Discharge, ROI, New letter (CrossHope letterhead in Word) and Help. 0.6.3: three more excused reasons (Psychiatric or detox stay, Jail or lockup, Out of town (family visit)).
 // @author       CrossHope
 // @match        https://chtc.lightningstep.com/*
 // @match        https://restaurabh.sharepoint.com/sites/RestauraBH/*
@@ -28,7 +28,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.6.2';
+  var VERSION = '0.6.3';
   // Written into LightningStep notes so the record shows which tool made the entry.
   var TOOL = 'Office Tools';
 
@@ -913,7 +913,9 @@
   // LightningStep only, on the absence note ("Client was absent from group today (excused). Reason: Hospital."), written
   // by the C.A.'s panel (LS Forms / C.A. Tools 2.9.0) or here; the C.A. picks the reason when she marks someone absent;
   // Tamara fills the gaps and marks anyone nobody marked (that note carries her name on its signature line).
-  var MC_REASONS = { 2: ['Sick or medical', 'Hospital', 'Court or legal', 'Family emergency', 'Transportation', 'Work'], 3: ['No call, no show', 'Left early', 'Refused group'] };
+  // 0.6.3 (Mendy, 22 Dec 2026): three more excused reasons for a stay away the person comes back from. Same list and
+  // order as C.A. Tools 2.9.3 and the CEO dashboard (it leaves these days out of the attendance rate).
+  var MC_REASONS = { 2: ['Sick or medical', 'Hospital', 'Court or legal', 'Family emergency', 'Transportation', 'Work', 'Psychiatric or detox stay', 'Jail or lockup', 'Out of town (family visit)'], 3: ['No call, no show', 'Left early', 'Refused group'] };
   var MC_ABS = { 2: 'Client was absent from group today (excused).', 3: 'Client was absent from group today (unexcused).' };
   var MC_ABS_RE = /^Client was absent from group today \((excused|unexcused)\)\.(?:\s*Reason:\s*(.{1,120}?)\.?)?$/i;
   var mcCleanReason = function (v) { return String(v == null ? '' : v).replace(/[<>]/g, '').replace(/\s+/g, ' ').replace(/[.\s]+$/, '').trim().slice(0, 100); }; // 0.6.2: no < > (they don't come back)

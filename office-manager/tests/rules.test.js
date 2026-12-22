@@ -310,3 +310,14 @@ test('Morning check 0.6.2 (review): who fixes what, unread notes, closed days, t
   // < > never reach the note (LightningStep's page drops them)
   assert.strictEqual(T.mcCleanReason('<3 hrs late>.'), '3 hrs late');
 });
+
+test('Morning check 0.6.3: three more excused reasons, same order as C.A. Tools and the CEO dashboard', () => {
+  assert.deepStrictEqual(T.MC_REASONS[2], ['Sick or medical', 'Hospital', 'Court or legal', 'Family emergency', 'Transportation', 'Work', 'Psychiatric or detox stay', 'Jail or lockup', 'Out of town (family visit)']);
+  assert.deepStrictEqual(T.MC_REASONS[3], ['No call, no show', 'Left early', 'Refused group']);
+  const day = '2026-12-16', S = (row, note) => T.mcStatus(Object.assign({ key: 'k', mark: 0 }, row), note, null, 0, day);
+  // a reason with brackets in it comes back whole from the note, and is written the same way
+  const txt = T.mcAbsenceText(2, 'Out of town (family visit)');
+  assert.strictEqual(txt, 'Client was absent from group today (excused). Reason: Out of town (family visit).');
+  assert.strictEqual(S({ mark: 2, noteId: 7 }, { signed: false, empty: false, text: txt }).reason, 'Out of town (family visit)');
+  assert.strictEqual(S({ mark: 2, noteId: 7 }, { signed: false, empty: false, text: T.mcAbsenceText(2, 'Jail or lockup') }).reason, 'Jail or lockup');
+});

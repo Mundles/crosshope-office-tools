@@ -1,5 +1,10 @@
 # Office Tools: changes
 
+## 0.6.3 (22 Dec 2026): away reasons
+- Morning check's excused list adds Psychiatric or detox stay, Jail or lockup, and Out of town (family visit), the same words as C.A. Tools 2.9.3. Abigail's dashboard reads these (with Hospital) as away days and leaves them out of Showed up.
+- The reason box is a little wider (240px), so the longer reasons aren't cut off.
+- Live test on Demo W. (practice session 1745, Sun 12/20): both new reasons saved on the absence note and read back; the session was retired after.
+
 ## 0.6.2 (17 Dec 2026): fresh-eyes review fixes
 - A reason pick re-reads the group and the note first. If the mark or the note changed after the list loaded (Christy's panel), nothing is written and the row says so. Before, a pick could write over Christy's newer reason or mark (proved in tests/mock_morning_stale.py).
 - The note's own excused/unexcused must match the group mark, or nothing is written (Christy's step 2 fixes the note).

@@ -99,7 +99,7 @@ var MC = (function () {
 
   function reasonPick(p, r, mark, cur) {
     var list = MC_REASONS[mark] || [], other = !!cur && list.indexOf(cur) < 0, typing = other || !!state.other[p + r.key];
-    return '<select data-reason="' + esc(r.key) + '" data-p="' + p + '" style="font-size:14px;max-width:190px"><option value="">' + (cur ? 'Not known' : 'Pick the reason') + '</option>' +
+    return '<select data-reason="' + esc(r.key) + '" data-p="' + p + '" style="font-size:14px;max-width:240px"><option value="">' + (cur ? 'Not known' : 'Pick the reason') + '</option>' +
       list.map(function (o) { return '<option' + (o === cur ? ' selected' : '') + '>' + esc(o) + '</option>'; }).join('') + '<option value="*"' + (typing ? ' selected' : '') + '>Other (type it)</option></select>' +
       (typing ? '<input data-other="' + esc(r.key) + '" data-p="' + p + '" maxlength="100" value="' + esc(other ? cur : '') + '" placeholder="Type the reason, then press Enter" style="font-size:14px;margin-top:4px;padding:3px 6px;border:1px solid #bbb;border-radius:6px;width:190px">' : '');
   }
@@ -107,7 +107,7 @@ var MC = (function () {
   function reasonPickBoth(p, r, cur) {
     var all = MC_REASONS[2].concat(MC_REASONS[3]), other = !!cur && all.indexOf(cur) < 0, typing = other || !!state.other[p + r.key];
     var opts = function (L) { return L.map(function (o) { return '<option' + (o === cur ? ' selected' : '') + '>' + esc(o) + '</option>'; }).join(''); };
-    return '<select data-reason="' + esc(r.key) + '" data-p="' + p + '" style="font-size:14px;max-width:190px"><option value="">Reason (if known)</option><optgroup label="Excused">' + opts(MC_REASONS[2]) + '</optgroup><optgroup label="Not excused">' + opts(MC_REASONS[3]) + '</optgroup><option value="*"' + (typing ? ' selected' : '') + '>Other (type it)</option></select>' +
+    return '<select data-reason="' + esc(r.key) + '" data-p="' + p + '" style="font-size:14px;max-width:240px"><option value="">Reason (if known)</option><optgroup label="Excused">' + opts(MC_REASONS[2]) + '</optgroup><optgroup label="Not excused">' + opts(MC_REASONS[3]) + '</optgroup><option value="*"' + (typing ? ' selected' : '') + '>Other (type it)</option></select>' +
       (typing ? '<input data-other="' + esc(r.key) + '" data-p="' + p + '" maxlength="100" value="' + esc(other ? cur : '') + '" placeholder="Type the reason" style="font-size:14px;padding:3px 6px;border:1px solid #bbb;border-radius:6px;width:190px">' : '');
   }
   function rowHtml(p, r) {

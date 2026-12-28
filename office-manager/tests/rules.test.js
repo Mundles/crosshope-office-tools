@@ -410,3 +410,16 @@ test('the workbook is a zip Excel can open: every file listed, sizes and checksu
   }
   assert.deepStrictEqual(names.sort(), ['[Content_Types].xml', '_rels/.rels', 'docProps/app.xml', 'docProps/core.xml', 'xl/_rels/workbook.xml.rels', 'xl/styles.xml', 'xl/theme/theme1.xml', 'xl/workbook.xml', 'xl/worksheets/sheet1.xml', 'xl/worksheets/sheet2.xml']);
 });
+
+test('review fixes: visits leave out paperwork and stray drafts; named plans before Medicaid; the email splits Not marked', () => {
+  assert.ok(T.drIsVisit('Individual Note', false), 'an unsigned therapy note written that day is a visit');
+  assert.ok(T.drIsVisit('Custom Physician Note', true));
+  assert.ok(!T.drIsVisit('Master Treatment Plan', true));
+  assert.ok(!T.drIsVisit('Pre Admission Screening', true));
+  assert.ok(!T.drIsVisit('Discharge Summary', true));
+  assert.ok(!T.drIsVisit('Some Form', false), 'an unsigned draft of anything else is not');
+  assert.strictEqual(T.drBucket('UnitedHealthcare Community Plan Medicaid', 'IOP'), 'UnitedHealthcare');
+  assert.strictEqual(T.drBucket('CareSource Arkansas Medicaid PASSE', 'IOP'), 'CareSource');
+  const b = T.drMailBody({ totals: { PHP: 1, IOP: 1 }, inGroup: { PHP: 1, IOP: 0 }, admissions: [], discharges: [], absences: [['A', 'x'], ['B', 'y'], ['C', 'Not marked in LightningStep yet']], notMarked: 1, changes: [] }, 'Monday 12/28/26');
+  assert.ok(b.includes('Absences: 2 (and 1 not marked in LightningStep yet).'));
+});

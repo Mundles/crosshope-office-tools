@@ -1029,9 +1029,9 @@
   var drBucket = function (payor, prog) {
     var s = attStrip(payor).toLowerCase();
     if (!s) return 'Other / self-pay';
+    // A named plan first, so a plan name that also says Medicaid (a PASSE or managed Medicaid plan) goes to its own row.
     if (/ambetter/.test(s)) return 'Ambetter';
     if (/total\s*care|\bartc\b/.test(s)) return 'AR Total Care';
-    if (/medicaid/.test(s)) return prog === 'IOP' ? 'Arkansas Medicaid' : 'Other / self-pay';
     if (/blue\s*cross|\bbcbs\b|anthem/.test(s)) return 'BCBS';
     if (/care\s*source/.test(s)) return 'CareSource';
     if (/cigna/.test(s)) return 'Cigna';
@@ -1040,6 +1040,7 @@
     if (/summit/.test(s)) return 'Summit';
     if (/united|\buhc\b|optum/.test(s)) return 'UnitedHealthcare';
     if (/aetna/.test(s)) return 'Aetna';
+    if (/medicaid/.test(s)) return prog === 'IOP' ? 'Arkansas Medicaid' : 'Other / self-pay';
     return 'Other / self-pay';
   };
   // "Last, First" (LightningStep's lists) -> "First Last". A name with no comma is kept as it is.
@@ -1060,6 +1061,13 @@
   };
   // A group's own note, or a GABA nursing-home note: not a visit for this report.
   var drSkipDoc = function (docName, table) { var n = attStrip(docName); return /^groupnote/i.test(String(table || '')) || /^(PHP|IOP)\b/i.test(n) || /^GABA\b/i.test(n); };
+  // Paperwork isn't a visit (plans, consents, releases, discharge papers, screenings). A draft counts only when it is a
+  // visit note (written that day, not signed yet).
+  var drIsVisit = function (docName, signed) {
+    var n = attStrip(docName);
+    if (/treatment plan|tx plan|master plan|review|release|\broi\b|consent|discharge|aftercare|summary|face ?sheet|financial|orientation|safety plan|screening|pre.?admission|inquiry|intake|crisis plan|agreement/i.test(n)) return false;
+    return signed || /individual|physician|psych|biopsych|history and physical|medication|progress/i.test(n);
+  };
   var drAssessed = function (bio, trish) { return bio && trish ? 'Both' : bio ? 'Biopsych' : trish ? 'Trish' : 'No'; };
   // "Discharge Against Staff Advice" -> "Against Staff Advice"
   var drDcReason = function (t) { return attStrip(t).replace(/^discharge\s+/i, '') || 'Other'; };
@@ -1080,7 +1088,7 @@
     return 'Hi Abigail,\n\nAttached is the daily census report for ' + dayLabel + '.\n\n' +
       'Census: PHP ' + rep.totals.PHP + ', IOP ' + rep.totals.IOP + '\n' +
       'In group: PHP ' + rep.inGroup.PHP + ', IOP ' + rep.inGroup.IOP + '\n' +
-      'Admissions: ' + rep.admissions.length + '. Discharges: ' + rep.discharges.length + '. Absences: ' + rep.absences.length + '.' +
+      'Admissions: ' + rep.admissions.length + '. Discharges: ' + rep.discharges.length + '. Absences: ' + (rep.absences.length - (rep.notMarked || 0)) + (rep.notMarked ? ' (and ' + rep.notMarked + ' not marked in LightningStep yet)' : '') + '.' +
       (rep.changes.length ? ' Program or payor changes: ' + rep.changes.length + '.' : '') + '\n\nThanks,\nTamara';
   };
   var drQuery = function (o) { return Object.keys(o).map(function (k) { return k + '=' + encodeURIComponent(o[k]).replace(/%2C/gi, ','); }).join('&'); };
@@ -4743,6 +4751,7 @@ var EOD = (function () {
     var census = function (parts) {
       var out = { PHP: {}, IOP: {} };
       parts.forEach(function (j, i) { var p = i < 2 ? 'PHP' : 'IOP'; ((j && j.alldata) || []).forEach(function (r) {
+        if (String(r.location_id) !== String(LOC)) return; // review: CrossHope's rows only, as the CEO dashboard reads them
         var nm = attStrip(r.fname) + ' ' + attStrip(r.lname); if (drIsTest(nm)) return;
         var k = String(r.client_id || r.mrn || attNameKey(nm)); if (!out[p][k]) out[p][k] = { cid: Number(r.client_id) || 0, name: nm.trim(), payor: attStrip(r.payor) };
       }); });
@@ -4750,29 +4759,34 @@ var EOD = (function () {
     };
     var today = census(res.slice(0, 4)), before = census(res.slice(4, 8));
     // Admissions and discharges in the window (the day and the open day before), PHP and IOP, no test patients.
-    var adms = ((res[11] && res[11].data) || []).map(function (r) { return { cid: cidOf(r.clientlink), name: attStrip(r.clientlink), date: isoDate(attStrip(r.dateadmission)), program: attStrip(r.program) }; }).filter(function (r) { return !drIsTest(r.name); });
-    var dcs = ((res[12] && res[12].data) || []).map(function (r) { return { cid: cidOf(r.clientlink), name: attStrip(r.clientlink), date: isoDate(attStrip(r.datedischarge)), program: attStrip(r.program), type: attStrip(r.dctype) }; }).filter(function (r) { return !drIsTest(r.name); });
+    var adms = ((res[11] && res[11].data) || []).map(function (r) { return { cid: cidOf(r.clientlink), name: drFirstLast(r.clientlink), date: isoDate(attStrip(r.dateadmission)), program: attStrip(r.program) }; }).filter(function (r) { return !drIsTest(r.name); });
+    var dcs = ((res[12] && res[12].data) || []).map(function (r) { return { cid: cidOf(r.clientlink), name: drFirstLast(r.clientlink), date: isoDate(attStrip(r.datedischarge)), program: attStrip(r.program), type: attStrip(r.dctype) }; }).filter(function (r) { return !drIsTest(r.name); });
     var changes = [], seenChange = {}, admitted = [], discharged = [];
     var addChange = function (cid, name, text) { var k = (cid || attNameKey(name)) + '|' + text; if (!seenChange[k]) { seenChange[k] = 1; changes.push([name, text]); } };
     // A move between PHP and IOP (or to outpatient) shows as a discharge and an admission a day apart: it is a status
     // change, not an admission and a discharge (as on Abigail's dashboard).
-    dcs.filter(function (d) { return d.date === day && progOf(d.program); }).forEach(function (d) {
-      var to = adms.filter(function (a) { return a.cid === d.cid && a.date >= d.date && a.program !== d.program && (progOf(a.program) || outpatient(a.program)); })[0];
+    var inDay = function (x) { return x.date > prev && x.date <= day; };
+    dcs.filter(function (d) { return inDay(d) && progOf(d.program); }).forEach(function (d) {
+      var later = adms.filter(function (a) { return a.cid === d.cid && a.date >= d.date; });
+      if (later.some(function (a) { return progOf(a.program) === progOf(d.program); })) return; // back in the same program (a copy swap): no change
+      var to = later.filter(function (a) { return (progOf(a.program) && progOf(a.program) !== progOf(d.program)) || outpatient(a.program); })[0];
       if (to) addChange(d.cid, d.name, progOf(d.program) + ' to ' + (progOf(to.program) || 'outpatient'));
       else discharged.push(d);
     });
-    adms.filter(function (a) { return a.date === day && progOf(a.program); }).forEach(function (a) {
-      var from = dcs.filter(function (d) { return d.cid === a.cid && d.date <= a.date && progOf(d.program) && progOf(d.program) !== progOf(a.program); })[0];
+    adms.filter(function (a) { return inDay(a) && progOf(a.program); }).forEach(function (a) {
+      var earlier = dcs.filter(function (d) { return d.cid === a.cid && d.date <= a.date && progOf(d.program); });
+      if (earlier.some(function (d) { return progOf(d.program) === progOf(a.program); })) return; // a copy swap, not an admission
+      var from = earlier.filter(function (d) { return progOf(d.program) !== progOf(a.program); })[0];
       if (from) addChange(a.cid, a.name, progOf(from.program) + ' to ' + progOf(a.program)); else admitted.push(a);
     });
     // Program and payor changes on the census since the last open day (a Power Edit move shows only here).
     P2.forEach(function (p) { Object.keys(today[p]).forEach(function (k) {
       var r = today[p][k], other = p === 'PHP' ? 'IOP' : 'PHP';
       if (before[other][k] && !before[p][k] && !today[other][k]) addChange(r.cid, r.name, other + ' to ' + p);
-      else if (before[p][k] && before[p][k].payor && r.payor && before[p][k].payor !== r.payor) addChange(r.cid, r.name, before[p][k].payor + ' to ' + r.payor);
+      else if (before[p][k] && before[p][k].payor && r.payor && drBucket(before[p][k].payor, p) !== drBucket(r.payor, p)) addChange(r.cid, r.name, before[p][k].payor + ' to ' + r.payor); // the same payor written another way isn't a change
     }); });
     // Someone on both lists the same day (moved that day): counted where they ended up.
-    var doneDc = {}; dcs.forEach(function (d) { if (d.date === day && progOf(d.program)) doneDc[d.cid + '|' + progOf(d.program)] = 1; });
+    var doneDc = {}; dcs.forEach(function (d) { if (inDay(d) && progOf(d.program)) doneDc[d.cid + '|' + progOf(d.program)] = 1; });
     var payors = { PHP: {}, IOP: {} }, totals = { PHP: 0, IOP: 0 };
     P2.forEach(function (p) { Object.keys(today[p]).forEach(function (k) {
       var r = today[p][k], other = p === 'PHP' ? 'IOP' : 'PHP';
@@ -4790,12 +4804,12 @@ var EOD = (function () {
       if (onCensus && !s.length) info.warn.push('No ' + p + ' group in LightningStep that day, so nobody in ' + p + ' shows as in group. Christy makes it with Take attendance.');
       if (s.length > 1) info.warn.push('There are ' + s.length + ' ' + p + ' groups that day. Tell Mendy which one stays; the marks were read from neither.');
     }
-    var goneKeys = {}; dcs.forEach(function (d) { if (d.date <= day) goneKeys[attNameKey(d.name)] = 1; });
+    var goneKeys = {}; dcs.forEach(function (d) { if (d.date <= day && progOf(d.program)) goneKeys[attNameKey(d.name) + '|' + progOf(d.program)] = 1; });
     var groupRows = [], absences = [], unmarked = [], inGroup = { PHP: 0, IOP: 0 }, absent = [];
     P2.forEach(function (p) { rows[p].forEach(function (r) {
       if (r.mark === 1) { groupRows.push([drFirstLast(r.name), p]); inGroup[p]++; }
       else if (r.mark === 2 || r.mark === 3) absent.push({ r: r, p: p });
-      else if (!r.notOnCensus && !goneKeys[r.key]) { unmarked.push(r.short); absences.push([drFirstLast(r.name), 'Not marked in LightningStep yet']); }
+      else if (!r.notOnCensus && !goneKeys[r.key + '|' + p]) { unmarked.push(r.short); absences.push([drFirstLast(r.name), 'Not marked in LightningStep yet']); }
     }); });
     await pool(absent, 4, async function (a) { var t = ''; if (a.r.noteId) { try { t = await noteText(a.r.noteId); } catch (e) { info.notRead++; } } a.reason = drAbsReason(a.r.mark, t); });
     absent.forEach(function (a) { absences.push([drFirstLast(a.r.name), a.reason]); });
@@ -4808,7 +4822,7 @@ var EOD = (function () {
     var visits = [], seenV = {};
     ((res[13] && res[13].data) || []).concat((res[14] && res[14].data) || []).forEach(function (d) {
       var name = attStrip(d.notename || d.assessname), who = attStrip(d.clientname);
-      if (drSkipDoc(name, d.tablename) || drIsTest(who)) return;
+      if (drSkipDoc(name, d.tablename) || drIsTest(who) || !drIsVisit(name, attStrip(d.dss) !== 'No')) return;
       if (!(Number(d.client_id) && oursId[Number(d.client_id)]) && !ours[attNameKey(who)]) return;
       var row = [drFirstLast(who) + '/' + drStaffFirst(d.staffname), drService(name, d.staffname)], k = row.join('|');
       if (!seenV[k]) { seenV[k] = 1; visits.push(row); }
@@ -4817,13 +4831,16 @@ var EOD = (function () {
     groupRows.sort(function (a, b) { return a[1] !== b[1] ? (a[1] === 'PHP' ? -1 : 1) : a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0; });
     // Admissions: was the biopsych done, and did Trish see them, since the admission?
     var admissions = [];
+    // Review: only signed documents count (the intake links make a draft on one click), only rows that name this patient.
     await pool(admitted, 3, async function (a) {
       var bio = false, trish = false;
+      if (!a.cid) { a.assessed = 'Not checked'; info.warn.push('Couldn\'t tell who ' + a.name + ' is in the admissions list, so Assessed wasn\'t checked.'); return; }
       try {
-        var q = { datestart: a.date, dateend: day, location_id: LOC, staff_id: 0, client_id: a.cid, signed: '', episode_type: '', draw: 1, start: 0, length: 500 };
+        var q = { datestart: a.date, dateend: day, location_id: 0, staff_id: 0, client_id: a.cid, signed: '', episode_type: '', draw: 1, start: 0, length: 500 };
         var two = await Promise.all([readJson('/dbstaffdoc/getnotes', q), readJson('/dbstaffdoc/getassessments', q)]);
         (two[0].data || []).concat(two[1].data || []).forEach(function (d) {
-          if (d.client_id != null && String(d.client_id) !== '' && Number(d.client_id) !== a.cid) return;
+          if (d.client_id == null || String(d.client_id) === '' || Number(d.client_id) !== a.cid) return;
+          if (attStrip(d.dss) === 'No') return;
           if (/biopsych/i.test(attStrip(d.notename || d.assessname))) bio = true;
           if (drIsTrish(d.staffname)) trish = true;
         });
@@ -4833,7 +4850,7 @@ var EOD = (function () {
     admitted.forEach(function (a) { admissions.push([a.name, a.assessed]); });
     var discharges = discharged.map(function (d) { return [d.name, drDcReason(d.type)]; });
     if (info.notRead) info.warn.push(info.notRead + ' absence note(s) couldn\'t be read, so their reason shows as Not given. Click Check again.');
-    return { rep: { day: day, payors: payors, totals: totals, inGroup: inGroup, attendance: visits.concat(groupRows), admissions: admissions, absences: absences, discharges: discharges, changes: changes }, info: info };
+    return { rep: { day: day, payors: payors, totals: totals, inGroup: inGroup, attendance: visits.concat(groupRows), admissions: admissions, absences: absences, notMarked: unmarked.length, discharges: discharges, changes: changes }, info: info };
   }
 
   function box() {
@@ -4899,7 +4916,7 @@ var EOD = (function () {
     finally { if (gen === state.gen) { state.running = false; draw(); } }
   }
   function open() {
-    var old = $id('chot-eod'); if (old) { old.remove(); return; }
+    var old = $id('chot-eod'); if (old) { if (!state.running) old.remove(); return; }
     state.day = todayCT(); state.rep = null; state.msg = '';
     box(); refresh();
   }
@@ -4925,7 +4942,7 @@ var EOD = (function () {
         leftPage: leftPage,
         mcAbsence: mcAbsence, mcAbsenceText: mcAbsenceText, mcPrevWeekday: mcPrevWeekday, mcStatus: mcStatus, mcAwayBefore: mcAwayBefore, mcCleanReason: mcCleanReason, mcHoliday: mcHoliday, MC_REASONS: MC_REASONS,
         attNameKey: attNameKey, attShort: attShort, attProgram: attProgram, parseEnrolledRows: parseEnrolledRows, parseAttendedRows: parseAttendedRows, pickSessions: pickSessions, parseSessionRoster: parseSessionRoster, joinAttendance: joinAttendance, admissionStartedAfter: admissionStartedAfter, ATT_PROGRAMS: ATT_PROGRAMS,
-        DR_PAYORS: DR_PAYORS, drBucket: drBucket, drIsTest: drIsTest, drFirstLast: drFirstLast, drStaffFirst: drStaffFirst, drIsTrish: drIsTrish, drService: drService, drSkipDoc: drSkipDoc, drAssessed: drAssessed, drDcReason: drDcReason, drAbsReason: drAbsReason,
+        DR_PAYORS: DR_PAYORS, drBucket: drBucket, drIsTest: drIsTest, drFirstLast: drFirstLast, drStaffFirst: drStaffFirst, drIsTrish: drIsTrish, drService: drService, drSkipDoc: drSkipDoc, drIsVisit: drIsVisit, drAssessed: drAssessed, drDcReason: drDcReason, drAbsReason: drAbsReason,
         drSerial: drSerial, drFileName: drFileName, drSubject: drSubject, drMailBody: drMailBody, drComposeUrl: drComposeUrl, drMailto: drMailto, drLayout: drLayout, drSheet1: drSheet1, drSheet2: drSheet2, drWorkbook: drWorkbook, drCrc: drCrc, DR_TO: DR_TO, DR_CC: DR_CC,
         practiceOn: practiceOn, guard: guard, isWrite: isWrite, savesWhenOpened: savesWhenOpened, fieldNames: fieldNames, chotFetch: chotFetch, press: press, guardOpen: guardOpen
       };

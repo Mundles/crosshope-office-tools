@@ -28,9 +28,9 @@
   var drBucket = function (payor, prog) {
     var s = attStrip(payor).toLowerCase();
     if (!s) return 'Other / self-pay';
+    // A named plan first, so a plan name that also says Medicaid (a PASSE or managed Medicaid plan) goes to its own row.
     if (/ambetter/.test(s)) return 'Ambetter';
     if (/total\s*care|\bartc\b/.test(s)) return 'AR Total Care';
-    if (/medicaid/.test(s)) return prog === 'IOP' ? 'Arkansas Medicaid' : 'Other / self-pay';
     if (/blue\s*cross|\bbcbs\b|anthem/.test(s)) return 'BCBS';
     if (/care\s*source/.test(s)) return 'CareSource';
     if (/cigna/.test(s)) return 'Cigna';
@@ -39,6 +39,7 @@
     if (/summit/.test(s)) return 'Summit';
     if (/united|\buhc\b|optum/.test(s)) return 'UnitedHealthcare';
     if (/aetna/.test(s)) return 'Aetna';
+    if (/medicaid/.test(s)) return prog === 'IOP' ? 'Arkansas Medicaid' : 'Other / self-pay';
     return 'Other / self-pay';
   };
   // "Last, First" (LightningStep's lists) -> "First Last". A name with no comma is kept as it is.
@@ -59,6 +60,13 @@
   };
   // A group's own note, or a GABA nursing-home note: not a visit for this report.
   var drSkipDoc = function (docName, table) { var n = attStrip(docName); return /^groupnote/i.test(String(table || '')) || /^(PHP|IOP)\b/i.test(n) || /^GABA\b/i.test(n); };
+  // Paperwork isn't a visit (plans, consents, releases, discharge papers, screenings). A draft counts only when it is a
+  // visit note (written that day, not signed yet).
+  var drIsVisit = function (docName, signed) {
+    var n = attStrip(docName);
+    if (/treatment plan|tx plan|master plan|review|release|\broi\b|consent|discharge|aftercare|summary|face ?sheet|financial|orientation|safety plan|screening|pre.?admission|inquiry|intake|crisis plan|agreement/i.test(n)) return false;
+    return signed || /individual|physician|psych|biopsych|history and physical|medication|progress/i.test(n);
+  };
   var drAssessed = function (bio, trish) { return bio && trish ? 'Both' : bio ? 'Biopsych' : trish ? 'Trish' : 'No'; };
   // "Discharge Against Staff Advice" -> "Against Staff Advice"
   var drDcReason = function (t) { return attStrip(t).replace(/^discharge\s+/i, '') || 'Other'; };
@@ -79,7 +87,7 @@
     return 'Hi Abigail,\n\nAttached is the daily census report for ' + dayLabel + '.\n\n' +
       'Census: PHP ' + rep.totals.PHP + ', IOP ' + rep.totals.IOP + '\n' +
       'In group: PHP ' + rep.inGroup.PHP + ', IOP ' + rep.inGroup.IOP + '\n' +
-      'Admissions: ' + rep.admissions.length + '. Discharges: ' + rep.discharges.length + '. Absences: ' + rep.absences.length + '.' +
+      'Admissions: ' + rep.admissions.length + '. Discharges: ' + rep.discharges.length + '. Absences: ' + (rep.absences.length - (rep.notMarked || 0)) + (rep.notMarked ? ' (and ' + rep.notMarked + ' not marked in LightningStep yet)' : '') + '.' +
       (rep.changes.length ? ' Program or payor changes: ' + rep.changes.length + '.' : '') + '\n\nThanks,\nTamara';
   };
   var drQuery = function (o) { return Object.keys(o).map(function (k) { return k + '=' + encodeURIComponent(o[k]).replace(/%2C/gi, ','); }).join('&'); };

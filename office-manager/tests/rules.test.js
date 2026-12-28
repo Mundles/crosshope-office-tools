@@ -369,8 +369,14 @@ test('file name, subject, date number and the email address lines', () => {
   assert.strictEqual(T.drFileName('2026-12-28'), 'Crosshope_Daily_Census_Template 12 28 26.xlsx');
   assert.strictEqual(T.drSubject('2026-12-28'), 'Daily Report 12/28/26');
   const u = T.drComposeUrl('Daily Report 12/28/26', 'Hi\n\nThanks');
-  assert.ok(u.startsWith('https://outlook.office.com/mail/deeplink/compose?to=astoll%40restaurabh.com&cc=mkrel%40restaurabh.com,esther%40wellstonegp.com,mteitlebaum%40restaurabh.com&'));
-  assert.ok(u.includes('body=Hi%0A%0AThanks'));
+  // 0.7.1: Outlook on the web ignores cc= on its compose link, so the whole email goes in as one mailto link.
+  const pre = 'https://outlook.office.com/mail/deeplink/compose?mailtouri=';
+  assert.ok(u.startsWith(pre), u);
+  assert.ok(!/[?&]cc=/.test(u), 'no bare cc= (Outlook drops it)');
+  const m = decodeURIComponent(u.slice(pre.length));
+  assert.strictEqual(m, T.drMailto('Daily Report 12/28/26', 'Hi\n\nThanks'));
+  assert.ok(m.startsWith('mailto:astoll@restaurabh.com?cc=mkrel%40restaurabh.com,esther%40wellstonegp.com,mteitlebaum%40restaurabh.com&'));
+  assert.ok(m.includes('body=Hi%0A%0AThanks'));
   assert.ok(T.drMailto('S', 'B').startsWith('mailto:astoll@restaurabh.com?cc='));
 });
 

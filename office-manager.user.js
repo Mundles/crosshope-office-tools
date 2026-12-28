@@ -4846,7 +4846,8 @@ var EOD = (function () {
     document.body.appendChild(b);
     $id('chot-eod-x').onclick = function () { if (state.running) { alert('Still reading. Please wait a moment.'); return; } b.remove(); };
     $id('chot-eod-again').onclick = function () { if (!state.running) refresh(); };
-    $id('chot-eod-date').onchange = function () { var v = this.value; if (state.running || !/^\d{4}-\d{2}-\d{2}$/.test(v) || v > todayCT()) { this.value = state.day; return; } state.day = v; refresh(); };
+    // A new day can be picked while the last one is still being read: the newer read wins (state.gen).
+    $id('chot-eod-date').onchange = function () { var v = this.value; if (!/^\d{4}-\d{2}-\d{2}$/.test(v) || v > todayCT()) { this.value = state.day; return; } state.day = v; refresh(); };
   }
   function table(head, rows, empty) {
     if (!rows.length) return '<div style="color:#6b7280;font-size:14px;margin:2px 0 8px">' + esc(empty) + '</div>';

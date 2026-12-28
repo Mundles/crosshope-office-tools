@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         CrossHope Office Tools
 // @namespace    https://crosshopetreatment.com/office-tools
-// @version      0.6.3
-// @description  CrossHope office helpers for LightningStep: New patient (PHP, IOP or Outpatient, from the Teams VOB), Chart check, Insurance (a changed insurance), Verify insurance, Emergency contact, Today's list, Attendance (check in), Morning check (the last weekday's PHP and IOP list: absences and their reasons, notes, discharges), Discharge, ROI, New letter (CrossHope letterhead in Word) and Help. 0.6.3: three more excused reasons (Psychiatric or detox stay, Jail or lockup, Out of town (family visit)).
+// @version      0.7.0
+// @description  CrossHope office helpers for LightningStep: New patient (PHP, IOP or Outpatient, from the Teams VOB), Chart check, Insurance (a changed insurance), Verify insurance, Emergency contact, Today's list, Attendance (check in), Morning check (the last weekday's PHP and IOP list: absences and their reasons, notes, discharges), End of day report (the daily report for Abigail from LightningStep, in the Excel template, with the email ready), Discharge, ROI, New letter (CrossHope letterhead in Word) and Help. 0.6.3: three more excused reasons (Psychiatric or detox stay, Jail or lockup, Out of town (family visit)). 0.7.0: End of day report.
 // @author       CrossHope
 // @match        https://chtc.lightningstep.com/*
 // @match        https://restaurabh.sharepoint.com/sites/RestauraBH/*
@@ -28,7 +28,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.6.3';
+  var VERSION = '0.7.0';
   // Written into LightningStep notes so the record shows which tool made the entry.
   var TOOL = 'Office Tools';
 
@@ -94,7 +94,10 @@
     /^\/dbstaffdoc\/getnotes(?:[?#]|$)/,
     /^\/dbstaffdoc\/getassessments(?:[?#]|$)/,
     // 0.6.0, Morning check: the discharges list (findDischarges, read live 17 Dec 2026: it only lists discharges).
-    /^\/dbadmission\/findDischarges(?:[?#]|$)/
+    /^\/dbadmission\/findDischarges(?:[?#]|$)/,
+    // 0.7.0, End of day report (read live 28 Dec 2026: they only list): the day's admissions and the census by payor.
+    /^\/dbadmission\/findAdmissions(?:[?#]|$)/,
+    /^\/dbkeymetrics\/censusbydaterange(?:[?#]|$)/
   ];
   // GET addresses that make a record just by being opened.
   //   /ice/create        makes a blank "Pre-Inquiry" row every time the page opens.
@@ -996,6 +999,221 @@
   // How many program days in a row before the day someone was on the census and not marked attended.
   // days: [{ onCensus: {key:true}, attended: {key:true} }] newest first (the day before, then the one before that).
   var mcAwayBefore = function (key, days) { var n = 0; for (var i = 0; i < (days || []).length; i++) { var d = days[i]; if (d.onCensus[key] && !d.attended[key]) n++; else break; } return n; };
+  // ---------- End of day report (0.7.0): the rules and the Excel file (no page needed; tested in tests/) ----------
+  // Mendy, 28 Dec 2026: Abigail gets a daily report from Tamara (Crosshope_Daily_Census_Template, to Abigail, copy to
+  // Malky, Esther Freund and Mendy). It was typed by hand from a photo of the paper sign-in sheet, which misses people
+  // who don't sign or come late. Now it comes from LightningStep: census by payor, who was in group (the C.A.'s marks)
+  // and other visits that day (notes and assessments), admissions (and whether the biopsych and Trish's visit are done),
+  // absences with the reason on the absence note, discharges, and program or payor changes.
+  // Mendy's choices: the same Excel template, then an addressed email that Tamara attaches it to, reads and sends; the
+  // same full report for everyone (names included); "Assessed?" says which: Biopsych, Trish, Both or No.
+  // The workbook is built here, the same layout and look as Tamara's template (its styles and theme copied in, no
+  // patient data in them). Sections grow when a day has more rows than the template had room for.
+  var DR_TO = ['astoll@restaurabh.com'];
+  var DR_CC = ['mkrel@restaurabh.com', 'esther@wellstonegp.com', 'mteitlebaum@restaurabh.com'];
+  var DR_PAYORS = {
+    PHP: ['Aetna', 'Ambetter', 'AR Total Care', 'BCBS', 'CareSource', 'Cigna', 'Empower', 'QualChoice', 'Summit', 'UnitedHealthcare', 'Other / self-pay'],
+    IOP: ['Aetna', 'Ambetter', 'AR Total Care', 'Arkansas Medicaid', 'BCBS', 'CareSource', 'Cigna', 'Empower', 'QualChoice', 'Summit', 'UnitedHealthcare', 'Other / self-pay']
+  };
+  // LightningStep's program ids for the clinic's groups: PHP 219 and its auto-charge-off copy 233, IOP 20 and 230
+  // (the CEO dashboard's GROUP_PROGRAM_IDS).
+  var DR_PGM = { PHP: [219, 233], IOP: [20, 230] };
+  var DR_SERVICES = ['PHP', 'IOP', 'Individual therapy', 'Individual therapy - 30 min', 'Individual therapy - 45 min', 'Individual therapy - 60 min', 'Medication management', 'Prescriber visit', 'Telehealth visit', 'Biopsychosocial assessment', 'Drug test'];
+  var DR_ABS_LIST = ['Sick or medical', 'Hospital', 'Court or legal', 'Family emergency', 'Transportation', 'Work', 'Psychiatric or detox stay', 'Jail or lockup', 'Out of town (family visit)', 'No call, no show', 'Left early', 'Refused group', 'Not given (excused)', 'Not given (unexcused)', 'Not marked in LightningStep yet', 'Other'];
+  var DR_DC_LIST = ['Successful', 'Other Than Successful', 'Against Staff Advice', 'Transfer to Different Level of Care', 'Other'];
+  var DR_ASSESSED = ['Biopsych', 'Trish', 'Both', 'No'];
+  var DR_CHANGES = ['PHP to IOP', 'IOP to PHP', 'PHP to outpatient', 'IOP to outpatient'];
+  // The CEO dashboard's test-patient test (Demo W., Demo P. and the like never count).
+  var drIsTest = function (s) { return /\bdemo\b|\btest\b|testmedicaid|donotbill|\w+test\b|tamaracheck/i.test(attStrip(s)); };
+  // A payor name from LightningStep into the template's row.
+  var drBucket = function (payor, prog) {
+    var s = attStrip(payor).toLowerCase();
+    if (!s) return 'Other / self-pay';
+    if (/ambetter/.test(s)) return 'Ambetter';
+    if (/total\s*care|\bartc\b/.test(s)) return 'AR Total Care';
+    if (/medicaid/.test(s)) return prog === 'IOP' ? 'Arkansas Medicaid' : 'Other / self-pay';
+    if (/blue\s*cross|\bbcbs\b|anthem/.test(s)) return 'BCBS';
+    if (/care\s*source/.test(s)) return 'CareSource';
+    if (/cigna/.test(s)) return 'Cigna';
+    if (/empower/.test(s)) return 'Empower';
+    if (/qual\s*choice/.test(s)) return 'QualChoice';
+    if (/summit/.test(s)) return 'Summit';
+    if (/united|\buhc\b|optum/.test(s)) return 'UnitedHealthcare';
+    if (/aetna/.test(s)) return 'Aetna';
+    return 'Other / self-pay';
+  };
+  // "Last, First" (LightningStep's lists) -> "First Last". A name with no comma is kept as it is.
+  var drFirstLast = function (s) { var t = attStrip(s), i = t.indexOf(','); return i < 0 ? t : (t.slice(i + 1).trim() + ' ' + t.slice(0, i).trim()).trim(); };
+  // A staff name for the Attendance list ("Sullivan, Edison" -> "Edison"). Trisha Blair goes by Trish.
+  var drStaffFirst = function (s) { var t = attStrip(s), i = t.indexOf(','), f = (i < 0 ? t.split(' ')[0] : t.slice(i + 1).trim().split(' ')[0]) || t; return /^trisha$/i.test(f) && /blair/i.test(t) ? 'Trish' : f; };
+  var drIsTrish = function (staff) { return /blair/i.test(attStrip(staff)) && /trish/i.test(attStrip(staff)); };
+  // What a note or assessment was, in the template's Program / service words. A signed note doesn't show its service
+  // code or telehealth to this login, so a therapist's note is "Individual therapy" and Trish's is "Prescriber visit";
+  // Tamara changes it in the file when she knows more (it has the same dropdown).
+  var drService = function (docName, staff) {
+    var n = attStrip(docName);
+    if (/biopsych/i.test(n)) return 'Biopsychosocial assessment';
+    if (/drug|urine|\buds\b|tox(icology)? screen/i.test(n)) return 'Drug test';
+    if (drIsTrish(staff)) return 'Prescriber visit';
+    if (/individual/i.test(n)) return 'Individual therapy';
+    return n || 'Visit';
+  };
+  // A group's own note, or a GABA nursing-home note: not a visit for this report.
+  var drSkipDoc = function (docName, table) { var n = attStrip(docName); return /^groupnote/i.test(String(table || '')) || /^(PHP|IOP)\b/i.test(n) || /^GABA\b/i.test(n); };
+  var drAssessed = function (bio, trish) { return bio && trish ? 'Both' : bio ? 'Biopsych' : trish ? 'Trish' : 'No'; };
+  // "Discharge Against Staff Advice" -> "Against Staff Advice"
+  var drDcReason = function (t) { return attStrip(t).replace(/^discharge\s+/i, '') || 'Other'; };
+  // The absence reason for the report: what the absence note says, or why it says nothing.
+  var drAbsReason = function (mark, noteText) {
+    var a = mcAbsence(noteText);
+    if (mark === 2 || mark === 3) return a && a.mark === mark && a.reason ? a.reason : 'Not given (' + (mark === 2 ? 'excused' : 'unexcused') + ')';
+    return 'Not marked in LightningStep yet';
+  };
+  // Excel's day number for a date (1900 system): 2026-12-23 -> 46379.
+  var drSerial = function (iso) { var m = String(iso || '').match(/^(\d{4})-(\d{2})-(\d{2})$/); return m ? Math.round((Date.UTC(+m[1], +m[2] - 1, +m[3]) - Date.UTC(1899, 11, 30)) / 864e5) : 0; };
+  var drMDY = function (iso) { var m = String(iso || '').match(/^(\d{4})-(\d{2})-(\d{2})$/); return m ? m[2] + ' ' + m[3] + ' ' + m[1].slice(2) : ''; };
+  // Tamara's own file name: "Crosshope_Daily_Census_Template 12 23 26.xlsx".
+  var drFileName = function (iso) { return 'Crosshope_Daily_Census_Template ' + drMDY(iso) + '.xlsx'; };
+  var drSubject = function (iso) { return 'Daily Report ' + drMDY(iso).replace(/ /g, '/'); };
+  // The email's text: the day and the totals, no names (the names are in the attachment).
+  var drMailBody = function (rep, dayLabel) {
+    return 'Hi Abigail,\n\nAttached is the daily census report for ' + dayLabel + '.\n\n' +
+      'Census: PHP ' + rep.totals.PHP + ', IOP ' + rep.totals.IOP + '\n' +
+      'In group: PHP ' + rep.inGroup.PHP + ', IOP ' + rep.inGroup.IOP + '\n' +
+      'Admissions: ' + rep.admissions.length + '. Discharges: ' + rep.discharges.length + '. Absences: ' + rep.absences.length + '.' +
+      (rep.changes.length ? ' Program or payor changes: ' + rep.changes.length + '.' : '') + '\n\nThanks,\nTamara';
+  };
+  var drQuery = function (o) { return Object.keys(o).map(function (k) { return k + '=' + encodeURIComponent(o[k]).replace(/%2C/gi, ','); }).join('&'); };
+  // Outlook on the web opens a new message with these filled in. mailto: is the fallback for a mail app.
+  var drComposeUrl = function (subject, body) { return 'https://outlook.office.com/mail/deeplink/compose?' + drQuery({ to: DR_TO.join(','), cc: DR_CC.join(','), subject: subject, body: body }); };
+  var drMailto = function (subject, body) { return 'mailto:' + DR_TO.join(',') + '?' + drQuery({ cc: DR_CC.join(','), subject: subject, body: body }); };
+  var DR_STYLES = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<styleSheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\" mc:Ignorable=\"x14ac x16r2 xr\" xmlns:x14ac=\"http://schemas.microsoft.com/office/spreadsheetml/2009/9/ac\" xmlns:x16r2=\"http://schemas.microsoft.com/office/spreadsheetml/2015/02/main\" xmlns:xr=\"http://schemas.microsoft.com/office/spreadsheetml/2014/revision\"><numFmts count=\"1\"><numFmt numFmtId=\"164\" formatCode=\"mm/dd/yyyy\"/></numFmts><fonts count=\"7\" x14ac:knownFonts=\"1\"><font><sz val=\"11\"/><color theme=\"1\"/><name val=\"Calibri\"/><family val=\"2\"/><charset val=\"1\"/></font><font><b/><sz val=\"18\"/><color rgb=\"FF1F4E5F\"/><name val=\"Calibri\"/><charset val=\"1\"/></font><font><b/><sz val=\"11\"/><color rgb=\"FF222222\"/><name val=\"Calibri\"/><charset val=\"1\"/></font><font><sz val=\"11\"/><color rgb=\"FF222222\"/><name val=\"Calibri\"/><charset val=\"1\"/></font><font><b/><sz val=\"12\"/><color rgb=\"FFFFFFFF\"/><name val=\"Calibri\"/><charset val=\"1\"/></font><font><sz val=\"10\"/><color rgb=\"FF52646B\"/><name val=\"Calibri\"/><charset val=\"1\"/></font><font><b/><sz val=\"11\"/><color rgb=\"FF1F4E5F\"/><name val=\"Calibri\"/><charset val=\"1\"/></font></fonts><fills count=\"5\"><fill><patternFill patternType=\"none\"/></fill><fill><patternFill patternType=\"gray125\"/></fill><fill><patternFill patternType=\"solid\"><fgColor rgb=\"FF1F4E5F\"/><bgColor rgb=\"FF333399\"/></patternFill></fill><fill><patternFill patternType=\"solid\"><fgColor rgb=\"FFDCE9ED\"/><bgColor rgb=\"FFCCFFFF\"/></patternFill></fill><fill><patternFill patternType=\"solid\"><fgColor theme=\"0\"/><bgColor indexed=\"64\"/></patternFill></fill></fills><borders count=\"2\"><border><left/><right/><top/><bottom/><diagonal/></border><border><left style=\"thin\"><color rgb=\"FFB8C4C8\"/></left><right style=\"thin\"><color rgb=\"FFB8C4C8\"/></right><top style=\"thin\"><color rgb=\"FFB8C4C8\"/></top><bottom style=\"thin\"><color rgb=\"FFB8C4C8\"/></bottom><diagonal/></border></borders><cellStyleXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellStyleXfs><cellXfs count=\"17\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\"/><xf numFmtId=\"0\" fontId=\"1\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyFont=\"1\"/><xf numFmtId=\"0\" fontId=\"2\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyFont=\"1\" applyAlignment=\"1\"><alignment horizontal=\"right\" vertical=\"center\"/></xf><xf numFmtId=\"164\" fontId=\"3\" fillId=\"0\" borderId=\"1\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"center\" vertical=\"center\"/></xf><xf numFmtId=\"0\" fontId=\"4\" fillId=\"2\" borderId=\"1\" xfId=\"0\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"left\" vertical=\"center\" indent=\"1\"/></xf><xf numFmtId=\"0\" fontId=\"4\" fillId=\"2\" borderId=\"1\" xfId=\"0\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"right\" vertical=\"center\"/></xf><xf numFmtId=\"0\" fontId=\"2\" fillId=\"3\" borderId=\"1\" xfId=\"0\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"center\" vertical=\"center\"/></xf><xf numFmtId=\"0\" fontId=\"3\" fillId=\"0\" borderId=\"1\" xfId=\"0\" applyFont=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"left\" vertical=\"center\" wrapText=\"1\" indent=\"1\"/></xf><xf numFmtId=\"3\" fontId=\"3\" fillId=\"0\" borderId=\"1\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"center\" vertical=\"center\" wrapText=\"1\"/></xf><xf numFmtId=\"0\" fontId=\"2\" fillId=\"3\" borderId=\"1\" xfId=\"0\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"left\" vertical=\"center\" indent=\"1\"/></xf><xf numFmtId=\"3\" fontId=\"2\" fillId=\"3\" borderId=\"1\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"center\" vertical=\"center\"/></xf><xf numFmtId=\"0\" fontId=\"3\" fillId=\"0\" borderId=\"1\" xfId=\"0\" applyFont=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"center\" vertical=\"center\" wrapText=\"1\"/></xf><xf numFmtId=\"0\" fontId=\"5\" fillId=\"3\" borderId=\"1\" xfId=\"0\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"left\" vertical=\"center\" indent=\"1\"/></xf><xf numFmtId=\"0\" fontId=\"0\" fillId=\"3\" borderId=\"1\" xfId=\"0\" applyFill=\"1\" applyBorder=\"1\"/><xf numFmtId=\"0\" fontId=\"6\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyFont=\"1\"/><xf numFmtId=\"0\" fontId=\"3\" fillId=\"0\" borderId=\"1\" xfId=\"0\" applyFont=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"left\" vertical=\"center\" indent=\"1\"/></xf><xf numFmtId=\"0\" fontId=\"3\" fillId=\"4\" borderId=\"1\" xfId=\"0\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"left\" vertical=\"center\" wrapText=\"1\" indent=\"1\"/></xf></cellXfs><cellStyles count=\"1\"><cellStyle name=\"Normal\" xfId=\"0\" builtinId=\"0\"/></cellStyles><dxfs count=\"0\"/><tableStyles count=\"0\" defaultTableStyle=\"TableStyleMedium2\" defaultPivotStyle=\"PivotStyleLight16\"/><colors><indexedColors><rgbColor rgb=\"FF000000\"/><rgbColor rgb=\"FFFFFFFF\"/><rgbColor rgb=\"FFFF0000\"/><rgbColor rgb=\"FF00FF00\"/><rgbColor rgb=\"FF0000FF\"/><rgbColor rgb=\"FFFFFF00\"/><rgbColor rgb=\"FFFF00FF\"/><rgbColor rgb=\"FF00FFFF\"/><rgbColor rgb=\"FF800000\"/><rgbColor rgb=\"FF008000\"/><rgbColor rgb=\"FF000080\"/><rgbColor rgb=\"FF808000\"/><rgbColor rgb=\"FF800080\"/><rgbColor rgb=\"FF008080\"/><rgbColor rgb=\"FFB8C4C8\"/><rgbColor rgb=\"FF808080\"/><rgbColor rgb=\"FF9999FF\"/><rgbColor rgb=\"FF993366\"/><rgbColor rgb=\"FFFFFFCC\"/><rgbColor rgb=\"FFDCE9ED\"/><rgbColor rgb=\"FF660066\"/><rgbColor rgb=\"FFFF8080\"/><rgbColor rgb=\"FF0066CC\"/><rgbColor rgb=\"FFCCCCFF\"/><rgbColor rgb=\"FF000080\"/><rgbColor rgb=\"FFFF00FF\"/><rgbColor rgb=\"FFFFFF00\"/><rgbColor rgb=\"FF00FFFF\"/><rgbColor rgb=\"FF800080\"/><rgbColor rgb=\"FF800000\"/><rgbColor rgb=\"FF008080\"/><rgbColor rgb=\"FF0000FF\"/><rgbColor rgb=\"FF00CCFF\"/><rgbColor rgb=\"FFCCFFFF\"/><rgbColor rgb=\"FFCCFFCC\"/><rgbColor rgb=\"FFFFFF99\"/><rgbColor rgb=\"FF99CCFF\"/><rgbColor rgb=\"FFFF99CC\"/><rgbColor rgb=\"FFCC99FF\"/><rgbColor rgb=\"FFFFCC99\"/><rgbColor rgb=\"FF3366FF\"/><rgbColor rgb=\"FF33CCCC\"/><rgbColor rgb=\"FF99CC00\"/><rgbColor rgb=\"FFFFCC00\"/><rgbColor rgb=\"FFFF9900\"/><rgbColor rgb=\"FFFF6600\"/><rgbColor rgb=\"FF52646B\"/><rgbColor rgb=\"FF969696\"/><rgbColor rgb=\"FF1F4E5F\"/><rgbColor rgb=\"FF339966\"/><rgbColor rgb=\"FF003300\"/><rgbColor rgb=\"FF333300\"/><rgbColor rgb=\"FF993300\"/><rgbColor rgb=\"FF993366\"/><rgbColor rgb=\"FF333399\"/><rgbColor rgb=\"FF222222\"/><rgbColor rgb=\"00003366\"/><rgbColor rgb=\"00339966\"/><rgbColor rgb=\"00003300\"/><rgbColor rgb=\"00333300\"/><rgbColor rgb=\"00993300\"/><rgbColor rgb=\"00993366\"/><rgbColor rgb=\"00333399\"/><rgbColor rgb=\"00333333\"/></indexedColors></colors><extLst><ext uri=\"{EB79DEF2-80B8-43e5-95BD-54CBDDF9020C}\" xmlns:x14=\"http://schemas.microsoft.com/office/spreadsheetml/2009/9/main\"><x14:slicerStyles defaultSlicerStyle=\"SlicerStyleLight1\"/></ext><ext uri=\"{9260A510-F301-46a8-8635-F512D64BE5F5}\" xmlns:x15=\"http://schemas.microsoft.com/office/spreadsheetml/2010/11/main\"><x15:timelineStyles defaultTimelineStyle=\"TimeSlicerStyleLight1\"/></ext></extLst></styleSheet>";
+  var DR_THEME = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<a:theme xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" name=\"Office Theme\"><a:themeElements><a:clrScheme name=\"Office\"><a:dk1><a:srgbClr val=\"000000\"/></a:dk1><a:lt1><a:srgbClr val=\"FFFFFF\"/></a:lt1><a:dk2><a:srgbClr val=\"1F497D\"/></a:dk2><a:lt2><a:srgbClr val=\"EEECE1\"/></a:lt2><a:accent1><a:srgbClr val=\"4F81BD\"/></a:accent1><a:accent2><a:srgbClr val=\"C0504D\"/></a:accent2><a:accent3><a:srgbClr val=\"9BBB59\"/></a:accent3><a:accent4><a:srgbClr val=\"8064A2\"/></a:accent4><a:accent5><a:srgbClr val=\"4BACC6\"/></a:accent5><a:accent6><a:srgbClr val=\"F79646\"/></a:accent6><a:hlink><a:srgbClr val=\"0000FF\"/></a:hlink><a:folHlink><a:srgbClr val=\"800080\"/></a:folHlink></a:clrScheme><a:fontScheme name=\"Office\"><a:majorFont><a:latin typeface=\"Cambria\"/><a:ea typeface=\"\"/><a:cs typeface=\"\"/></a:majorFont><a:minorFont><a:latin typeface=\"Calibri\"/><a:ea typeface=\"\"/><a:cs typeface=\"\"/></a:minorFont></a:fontScheme><a:fmtScheme><a:fillStyleLst><a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill><a:gradFill><a:gsLst><a:gs pos=\"0\"><a:schemeClr val=\"phClr\"><a:tint val=\"50000\"/></a:schemeClr></a:gs><a:gs pos=\"35000\"><a:schemeClr val=\"phClr\"><a:tint val=\"37000\"/></a:schemeClr></a:gs><a:gs pos=\"100000\"><a:schemeClr val=\"phClr\"><a:tint val=\"15000\"/></a:schemeClr></a:gs></a:gsLst><a:lin ang=\"16200000\" scaled=\"1\"/><a:tileRect/></a:gradFill><a:gradFill><a:gsLst><a:gs pos=\"0\"><a:schemeClr val=\"phClr\"><a:shade val=\"51000\"/></a:schemeClr></a:gs><a:gs pos=\"80000\"><a:schemeClr val=\"phClr\"><a:shade val=\"93000\"/></a:schemeClr></a:gs><a:gs pos=\"100000\"><a:schemeClr val=\"phClr\"><a:shade val=\"94000\"/></a:schemeClr></a:gs></a:gsLst><a:lin ang=\"16200000\" scaled=\"0\"/><a:tileRect/></a:gradFill></a:fillStyleLst><a:lnStyleLst><a:ln w=\"9525\" cap=\"flat\" cmpd=\"sng\" algn=\"ctr\"><a:prstDash val=\"solid\"/></a:ln><a:ln w=\"25400\" cap=\"flat\" cmpd=\"sng\" algn=\"ctr\"><a:prstDash val=\"solid\"/></a:ln><a:ln w=\"38100\" cap=\"flat\" cmpd=\"sng\" algn=\"ctr\"><a:prstDash val=\"solid\"/></a:ln></a:lnStyleLst><a:effectStyleLst><a:effectStyle><a:effectLst/></a:effectStyle><a:effectStyle><a:effectLst/></a:effectStyle><a:effectStyle><a:effectLst/></a:effectStyle></a:effectStyleLst><a:bgFillStyleLst><a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill><a:gradFill><a:gsLst><a:gs pos=\"0\"><a:schemeClr val=\"phClr\"><a:tint val=\"40000\"/></a:schemeClr></a:gs><a:gs pos=\"40000\"><a:schemeClr val=\"phClr\"><a:tint val=\"45000\"/><a:shade val=\"99000\"/></a:schemeClr></a:gs><a:gs pos=\"100000\"><a:schemeClr val=\"phClr\"><a:shade val=\"20000\"/></a:schemeClr></a:gs></a:gsLst><a:path path=\"circle\"><a:fillToRect l=\"50000\" t=\"-80000\" r=\"50000\" b=\"180000\"/></a:path><a:tileRect/></a:gradFill><a:gradFill><a:gsLst><a:gs pos=\"0\"><a:schemeClr val=\"phClr\"><a:tint val=\"80000\"/></a:schemeClr></a:gs><a:gs pos=\"100000\"><a:schemeClr val=\"phClr\"><a:shade val=\"30000\"/></a:schemeClr></a:gs></a:gsLst><a:path path=\"circle\"><a:fillToRect l=\"50000\" t=\"50000\" r=\"50000\" b=\"50000\"/></a:path><a:tileRect/></a:gradFill></a:bgFillStyleLst></a:fmtScheme></a:themeElements><a:objectDefaults/><a:extraClrSchemeLst/></a:theme>";
+  // ----- The workbook: two sheets, built as text, zipped without compression -----
+  var drX = function (s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, ''); };
+  var drStr = function (ref, s, text) { return '<c r="' + ref + '" s="' + s + '" t="inlineStr"><is><t xml:space="preserve">' + drX(text) + '</t></is></c>'; };
+  var drNum = function (ref, s, n) { return '<c r="' + ref + '" s="' + s + '"><v>' + n + '</v></c>'; };
+  var drBlank = function (ref, s) { return '<c r="' + ref + '" s="' + s + '"/>'; };
+  var drFormula = function (ref, s, f, v) { return typeof v === 'number' ? '<c r="' + ref + '" s="' + s + '"><f>' + drX(f) + '</f><v>' + v + '</v></c>' : '<c r="' + ref + '" s="' + s + '" t="str"><f>' + drX(f) + '</f><v>' + drX(v) + '</v></c>'; };
+  // Where everything goes. The template's layout: payors in rows 7 to 18, Attendance on the left from row 24, and on
+  // the right Admissions, Absences, Discharges and Status changes, 9 rows each with a blank row between. A section with
+  // more than 9 grows and pushes the next ones down; the Attendance list grows to match (45 rows at least).
+  var drLayout = function (rep) {
+    var secs = [['Admissions', 'Assessed? \u25BC', rep.admissions, 11], ['Absences', 'Reason \u25BC', rep.absences, 7],
+      ['Discharges', 'Reason \u25BC', rep.discharges, 7], ['Status Changes (Program or Payor)', 'Status change \u25BC', rep.changes, 7]];
+    var r = 22, out = [];
+    secs.forEach(function (x) { var n = Math.max(9, x[2].length); out.push({ title: x[0], col: x[1], rows: x[2], s: x[3], head: r, first: r + 2, last: r + 1 + n }); r = r + 3 + n; });
+    var end = Math.max(out[3].last + 1, 24 + rep.attendance.length);
+    return { secs: out, end: end, attLast: end - 1 };
+  };
+  var drSheet1 = function (rep) {
+    var L = drLayout(rep), rows = {};
+    var put = function (ref, xml) { var m = ref.match(/^([A-Z]+)(\d+)$/); (rows[m[2]] = rows[m[2]] || {})[m[1]] = xml; };
+    put('B2', drStr('B2', 1, 'Crosshope Daily Census Report'));
+    put('B3', drStr('B3', 2, 'Report date')); put('C3', drNum('C3', 3, drSerial(rep.day)));
+    put('B5', drStr('B5', 4, 'PHP Census by Payor')); put('C5', drBlank('C5', 5)); put('E5', drStr('E5', 4, 'IOP Census by Payor')); put('F5', drBlank('F5', 5));
+    put('B6', drStr('B6', 6, 'Payor \u25BC')); put('C6', drStr('C6', 6, 'PHP clients')); put('E6', drStr('E6', 6, 'Payor \u25BC')); put('F6', drStr('F6', 6, 'IOP clients'));
+    var tot = { PHP: 0, IOP: 0 };
+    for (var i = 0; i < 12; i++) {
+      var rr = 7 + i;
+      [['PHP', 'B', 'C'], ['IOP', 'E', 'F']].forEach(function (g) {
+        var name = DR_PAYORS[g[0]][i], n = name ? (rep.payors[g[0]] || {})[name] || 0 : 0;
+        put(g[1] + rr, name ? drStr(g[1] + rr, 7, name) : drBlank(g[1] + rr, 7));
+        put(g[2] + rr, n ? drNum(g[2] + rr, 8, n) : drBlank(g[2] + rr, 8));
+        tot[g[0]] += n;
+      });
+    }
+    put('B19', drStr('B19', 9, 'Total PHP')); put('C19', drFormula('C19', 10, 'IF(COUNT(C7:C18)=0,"",SUM(C7:C18))', tot.PHP || ''));
+    put('E19', drStr('E19', 9, 'Total IOP')); put('F19', drFormula('F19', 10, 'IF(COUNT(F7:F18)=0,"",SUM(F7:F18))', tot.IOP || ''));
+    // Attendance (left)
+    var ar = 'C24:C' + L.attLast, nP = 0, nI = 0;
+    rep.attendance.forEach(function (a) { if (a[1] === 'PHP') nP++; if (a[1] === 'IOP') nI++; });
+    put('B22', drStr('B22', 4, 'Attendance'));
+    put('C22', drFormula('C22', 5, 'IF(COUNTIF(' + ar + ',"PHP")+COUNTIF(' + ar + ',"IOP")=0,"","PHP: "&COUNTIF(' + ar + ',"PHP")&"   |   IOP: "&COUNTIF(' + ar + ',"IOP"))', nP + nI ? 'PHP: ' + nP + '   |   IOP: ' + nI : ''));
+    put('B23', drStr('B23', 6, 'Name')); put('C23', drStr('C23', 6, 'Program / service \u25BC'));
+    for (var a = 24; a <= L.attLast; a++) { var it = rep.attendance[a - 24]; put('B' + a, it ? drStr('B' + a, 7, it[0]) : drBlank('B' + a, 7)); put('C' + a, it ? drStr('C' + a, 7, it[1]) : drBlank('C' + a, 7)); }
+    // The four sections (right)
+    L.secs.forEach(function (x) {
+      var rg = 'E' + x.first + ':E' + x.last;
+      put('E' + x.head, drStr('E' + x.head, 4, x.title));
+      put('F' + x.head, drFormula('F' + x.head, 5, 'IF(COUNTA(' + rg + ')=0,"","Total: "&COUNTA(' + rg + '))', x.rows.length ? 'Total: ' + x.rows.length : ''));
+      put('E' + (x.head + 1), drStr('E' + (x.head + 1), 6, 'Name')); put('F' + (x.head + 1), drStr('F' + (x.head + 1), 6, x.col));
+      for (var q = x.first; q <= x.last; q++) { var v = x.rows[q - x.first]; put('E' + q, v ? drStr('E' + q, 7, v[0]) : drBlank('E' + q, 7)); put('F' + q, v ? drStr('F' + q, x.s, v[1]) : drBlank('F' + q, x.s)); }
+    });
+    put('B' + L.end, drStr('B' + L.end, 12, 'End of attendance')); put('C' + L.end, drBlank('C' + L.end, 13));
+    put('E' + L.end, drStr('E' + L.end, 12, 'End of status changes')); put('F' + L.end, drBlank('F' + L.end, 13));
+    var order = ['A', 'B', 'C', 'D', 'E', 'F'];
+    var data = Object.keys(rows).map(Number).sort(function (x, y) { return x - y; }).map(function (r) {
+      var ht = r === 2 ? '27.75' : r === 3 ? '19.5' : '18.75';
+      return '<row r="' + r + '" spans="2:6" ht="' + ht + '" customHeight="1">' + order.filter(function (c) { return rows[r][c]; }).map(function (c) { return rows[r][c]; }).join('') + '</row>';
+    }).join('');
+    var list = function (col, sqref) { return '<x14:dataValidation type="list" allowBlank="1"><x14:formula1><xm:f>OFFSET(\'Dropdown Lists\'!$' + col + '$5,0,0,COUNTA(\'Dropdown Lists\'!$' + col + '$5:$' + col + '$24),1)</xm:f></x14:formula1><xm:sqref>' + sqref + '</xm:sqref></x14:dataValidation>'; };
+    var S = L.secs;
+    var dv = [list('B', 'C24:C' + L.attLast), list('C', 'F' + S[1].first + ':F' + S[1].last), list('D', 'F' + S[2].first + ':F' + S[2].last), list('E', 'F' + S[0].first + ':F' + S[0].last),
+      list('F', 'B7:B18'), list('G', 'E7:E18'), list('H', 'F' + S[3].first + ':F' + S[3].last)];
+    return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">' +
+      '<sheetPr><pageSetUpPr fitToPage="1"/></sheetPr><dimension ref="B2:F' + L.end + '"/><sheetViews><sheetView showGridLines="0" tabSelected="1" zoomScaleNormal="100" workbookViewId="0"><pane ySplit="3" topLeftCell="A4" activePane="bottomLeft" state="frozen"/><selection pane="bottomLeft" activeCell="B24" sqref="B24"/></sheetView></sheetViews>' +
+      '<sheetFormatPr defaultColWidth="8.7109375" defaultRowHeight="15"/><cols><col min="1" max="1" width="3" customWidth="1"/><col min="2" max="3" width="34" customWidth="1"/><col min="4" max="4" width="4" customWidth="1"/><col min="5" max="5" width="34" customWidth="1"/><col min="6" max="6" width="40" customWidth="1"/></cols>' +
+      '<sheetData>' + data + '</sheetData>' +
+      '<dataValidations count="1"><dataValidation type="whole" operator="greaterThanOrEqual" allowBlank="1" showErrorMessage="1" errorTitle="Client count" error="Enter a whole number, 0 or higher." sqref="C7:C18 F7:F18"><formula1>0</formula1></dataValidation></dataValidations>' +
+      '<pageMargins left="0.75" right="0.75" top="1" bottom="1" header="0.511811023622047" footer="0.511811023622047"/><pageSetup orientation="portrait"/>' +
+      '<extLst><ext uri="{CCE6A557-97BC-4b89-ADB6-D9C93CAAB3DF}" xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main"><x14:dataValidations count="' + dv.length + '" xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main">' + dv.join('') + '</x14:dataValidations></ext></extLst></worksheet>';
+  };
+  // The Dropdown Lists sheet: the template's lists, with LightningStep's own absence reasons and discharge types.
+  var drSheet2 = function () {
+    var cols = [['B', 'Program / service', DR_SERVICES], ['C', 'Absence reason', DR_ABS_LIST], ['D', 'Discharge reason', DR_DC_LIST], ['E', 'Assessed?', DR_ASSESSED],
+      ['F', 'PHP payor', DR_PAYORS.PHP], ['G', 'IOP payor', DR_PAYORS.IOP], ['H', 'Status change', DR_CHANGES]];
+    var rows = '<row r="2" spans="2:8">' + drStr('B2', 14, 'Add, change or remove dropdown choices here. Keep each list free of blank rows.') + '</row>' +
+      '<row r="4" spans="2:8">' + cols.map(function (c) { return drStr(c[0] + '4', 6, c[1]); }).join('') + '</row>';
+    for (var r = 5; r <= 24; r++) rows += '<row r="' + r + '" spans="2:8">' + cols.map(function (c) { var v = c[2][r - 5]; return v ? drStr(c[0] + r, 15, v) : drBlank(c[0] + r, 15); }).join('') + '</row>';
+    return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">' +
+      '<dimension ref="B2:H24"/><sheetViews><sheetView showGridLines="0" zoomScaleNormal="100" workbookViewId="0"/></sheetViews><sheetFormatPr defaultColWidth="8.7109375" defaultRowHeight="15"/>' +
+      '<cols><col min="1" max="1" width="3" customWidth="1"/><col min="2" max="8" width="36" customWidth="1"/></cols><sheetData>' + rows + '</sheetData>' +
+      '<pageMargins left="0.75" right="0.75" top="1" bottom="1" header="0.511811023622047" footer="0.511811023622047"/><pageSetup orientation="portrait"/></worksheet>';
+  };
+  var DR_CRC = null;
+  var drCrc = function (b) {
+    if (!DR_CRC) { DR_CRC = []; for (var n = 0; n < 256; n++) { var c = n; for (var k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; DR_CRC[n] = c >>> 0; } }
+    var x = 0xFFFFFFFF; for (var i = 0; i < b.length; i++) x = DR_CRC[(x ^ b[i]) & 0xFF] ^ (x >>> 8); return (x ^ 0xFFFFFFFF) >>> 0;
+  };
+  // A zip with every file stored as it is (no compression), which Excel opens like any other.
+  var drZip = function (files, iso) {
+    var enc = new TextEncoder(), parts = [], central = [], off = 0;
+    var m = String(iso || '').match(/^(\d{4})-(\d{2})-(\d{2})$/), dosDate = m ? ((+m[1] - 1980) << 9) | (+m[2] << 5) | +m[3] : 0x21, dosTime = 12 << 11;
+    var u16 = function (a, p, v) { a[p] = v & 255; a[p + 1] = (v >>> 8) & 255; };
+    var u32 = function (a, p, v) { a[p] = v & 255; a[p + 1] = (v >>> 8) & 255; a[p + 2] = (v >>> 16) & 255; a[p + 3] = (v >>> 24) & 255; };
+    files.forEach(function (f) {
+      var name = enc.encode(f.name), data = typeof f.data === 'string' ? enc.encode(f.data) : f.data, crc = drCrc(data);
+      var h = new Uint8Array(30 + name.length);
+      u32(h, 0, 0x04034b50); u16(h, 4, 20); u16(h, 6, 0x0800); u16(h, 8, 0); u16(h, 10, dosTime); u16(h, 12, dosDate); u32(h, 14, crc); u32(h, 18, data.length); u32(h, 22, data.length); u16(h, 26, name.length); u16(h, 28, 0); h.set(name, 30);
+      var c = new Uint8Array(46 + name.length);
+      u32(c, 0, 0x02014b50); u16(c, 4, 20); u16(c, 6, 20); u16(c, 8, 0x0800); u16(c, 10, 0); u16(c, 12, dosTime); u16(c, 14, dosDate); u32(c, 16, crc); u32(c, 20, data.length); u32(c, 24, data.length); u16(c, 28, name.length); u16(c, 30, 0); u16(c, 32, 0); u16(c, 34, 0); u16(c, 36, 0); u32(c, 38, 0); u32(c, 42, off); c.set(name, 46);
+      parts.push(h, data); central.push(c); off += h.length + data.length;
+    });
+    var csize = central.reduce(function (s, c) { return s + c.length; }, 0), e = new Uint8Array(22);
+    u32(e, 0, 0x06054b50); u16(e, 8, files.length); u16(e, 10, files.length); u32(e, 12, csize); u32(e, 16, off);
+    var all = parts.concat(central, [e]), size = all.reduce(function (s, p) { return s + p.length; }, 0), out = new Uint8Array(size), at = 0;
+    all.forEach(function (p) { out.set(p, at); at += p.length; });
+    return out;
+  };
+  var drWorkbook = function (rep) {
+    var end = drLayout(rep).end, CT = 'application/vnd.openxmlformats-officedocument.', REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/';
+    return drZip([
+      { name: '[Content_Types].xml', data: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>' +
+        '<Override PartName="/xl/workbook.xml" ContentType="' + CT + 'spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="' + CT + 'spreadsheetml.worksheet+xml"/><Override PartName="/xl/worksheets/sheet2.xml" ContentType="' + CT + 'spreadsheetml.worksheet+xml"/>' +
+        '<Override PartName="/xl/theme/theme1.xml" ContentType="' + CT + 'theme+xml"/><Override PartName="/xl/styles.xml" ContentType="' + CT + 'spreadsheetml.styles+xml"/><Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/><Override PartName="/docProps/app.xml" ContentType="' + CT + 'extended-properties+xml"/></Types>' },
+      { name: '_rels/.rels', data: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId3" Type="' + REL + 'extended-properties" Target="docProps/app.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/><Relationship Id="rId1" Type="' + REL + 'officeDocument" Target="xl/workbook.xml"/></Relationships>' },
+      { name: 'docProps/app.xml', data: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties" xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes"><Application>Microsoft Excel</Application></Properties>' },
+      { name: 'docProps/core.xml', data: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><dc:title>Crosshope Daily Census Report ' + drX(rep.day) + '</dc:title><dc:creator>CrossHope Office Tools</dc:creator><dcterms:created xsi:type="dcterms:W3CDTF">' + drX(rep.day) + 'T12:00:00Z</dcterms:created></cp:coreProperties>' },
+      { name: 'xl/workbook.xml', data: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><workbookPr/><bookViews><workbookView tabRatio="500"/></bookViews>' +
+        '<sheets><sheet name="Daily Census" sheetId="1" r:id="rId1"/><sheet name="Dropdown Lists" sheetId="2" r:id="rId2"/></sheets><definedNames><definedName name="_xlnm.Print_Area" localSheetId="0">\'Daily Census\'!$B$2:$F$' + end + '</definedName></definedNames><calcPr calcId="191029" fullCalcOnLoad="1"/></workbook>' },
+      { name: 'xl/_rels/workbook.xml.rels', data: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId4" Type="' + REL + 'styles" Target="styles.xml"/><Relationship Id="rId3" Type="' + REL + 'theme" Target="theme/theme1.xml"/><Relationship Id="rId2" Type="' + REL + 'worksheet" Target="worksheets/sheet2.xml"/><Relationship Id="rId1" Type="' + REL + 'worksheet" Target="worksheets/sheet1.xml"/></Relationships>' },
+      { name: 'xl/styles.xml', data: DR_STYLES },
+      { name: 'xl/theme/theme1.xml', data: DR_THEME },
+      { name: 'xl/worksheets/sheet1.xml', data: drSheet1(rep) },
+      { name: 'xl/worksheets/sheet2.xml', data: drSheet2() }
+    ], rep.day);
+  };
 // Minimal text extractor for Chrome/Skia PDFs (Jotform prescreen). No outside code.
 // pdfText(bytes: Uint8Array, inflate: async (Uint8Array) => Uint8Array) -> array of lines,
 // each line = array of {x, s} chunks sorted left to right; caller joins.
@@ -1218,7 +1436,7 @@ async function pdfText(bytes, inflate) {
 
   // Never print the buttons or the boxes.
   var st = document.createElement('style');
-  st.textContent = '@media print{#chot-bar,#chot-np,#chot-dc,#chot-roi,#chot-check,#chot-ins,#chot-ver,#chot-ecn,#chot-today,#chot-att,#chot-mc,#chot-help,#chot-practice-banner{display:none!important}}';
+  st.textContent = '@media print{#chot-bar,#chot-np,#chot-dc,#chot-roi,#chot-check,#chot-ins,#chot-ver,#chot-ecn,#chot-today,#chot-att,#chot-mc,#chot-eod,#chot-help,#chot-practice-banner{display:none!important}}';
   document.head.appendChild(st);
 
   // The button bar sits at the bottom LEFT (LS Forms uses the bottom right).
@@ -1253,6 +1471,8 @@ async function pdfText(bytes, inflate) {
   bar.appendChild(mk('chot-today-btn', 'Today\'s list', '#9333ea', function () { TODAY.open(); }));
   bar.appendChild(mk('chot-att-btn', 'Attendance', '#15803d', function () { ATT.open(); }));
   bar.appendChild(mk('chot-mc-btn', 'Morning check', '#b45309', function () { MC.open(); }));
+  // 0.7.0: the daily report for Abigail, from LightningStep (Excel file in Tamara's template, then the email).
+  bar.appendChild(mk('chot-eod-btn', 'End of day report', '#1d4ed8', function () { EOD.open(); }));
   // 0.5.0: Discharge is in the main row on every page. On a chart it starts with that chart's patient.
   bar.appendChild(mk('chot-dc-btn', 'Discharge a patient', '#b91c1c', function () { DCH.openPicker(); }));
   if (/\/(client\/index|inquiry\/show)\/\d+/.test(location.pathname)) {
@@ -1285,6 +1505,7 @@ async function pdfText(bytes, inflate) {
       ['Chart check', 'chartCheck', 'Shows what a chart still needs. It only reads the chart. It changes nothing.'],
       ['Attendance', 'attendance', 'Check in a PHP or IOP patient who came today: click Check in next to their name. It marks the day attended in LightningStep and puts them on the group list for Connie. Undo takes a check-in back until the day is billed or Connie marks them Present in group. Connie marks the group and writes the note.'],
       ['Morning check', 'morningCheck', 'Each morning, checks the last weekday\'s PHP and IOP list: who was here, who wasn\'t and why, whose notes aren\'t written or signed, and who was discharged. Pick the reason for an absence whose note isn\'t signed yet. Mark someone nobody marked as absent, with the reason. "Copy the list for Teams" gives Christy and Connie what is theirs.'],
+      ['End of day report', 'eodReport', 'Makes the daily report for Abigail from LightningStep: census by payor, who was in group and other visits, admissions (with Assessed: Biopsych, Trish, Both or No), absences with their reasons, discharges, and program or payor changes. Click 1 to download the Excel file and 2 to open the email to Abigail (Malky, Esther Freund and Mendy copied). Attach the file, read it over, then send. It only reads LightningStep. It changes nothing.'],
       ['Today\'s list', 'today', 'Shows the admitted patients that still need something: an insurance that is not verified, no emergency contact, or a consent that is not signed. It only reads. It changes nothing.'],
       ['Insurance', 'insurance', 'For a patient whose insurance changed. Open the chart, click Insurance and paste the newest VOB message. It adds the new insurance as Primary, ends the old one or keeps it as secondary, and gives you a message to paste in the VOB chat.'],
       ['Verify insurance', 'verify', 'When the VOB is done, marks an insurance Verified with the date, the rep and the call reference. Open the chart first.'],
@@ -1317,7 +1538,7 @@ async function pdfText(bytes, inflate) {
     pb.textContent = on ? 'Turn practice mode off' : 'Turn practice mode on';
     pb.style.cssText = 'margin-top:6px;padding:7px 12px;border-radius:8px;border:0;background:#475569;color:#fff;font-weight:600;cursor:pointer';
     pb.onclick = function () {
-      if (NP.busy() || DCH.busy() || INS.busy() || VER.busy() || ECN.busy() || ATT.busy() || MC.busy()) { alert('Still working. Please wait until it finishes.'); return; }
+      if (NP.busy() || DCH.busy() || INS.busy() || VER.busy() || ECN.busy() || ATT.busy() || MC.busy() || EOD.busy()) { alert('Still working. Please wait until it finishes.'); return; }
       if (!confirm(on ? 'Turn practice mode OFF? After this the buttons save to LightningStep for real.' : 'Turn practice mode ON? The Office Tools buttons will save nothing until you turn it off.')) return;
       try { if (on) localStorage.removeItem(PRACTICE_KEY); else localStorage.setItem(PRACTICE_KEY, '1'); } catch (e) { alert('Practice mode could not be changed on this computer. Tell Mendy.'); return; }
       location.reload();
@@ -4450,6 +4671,240 @@ var MC = (function () {
   }
   return { open: open, busy: function () { return !!state.running; } };
 })();
+// ---------- End of day report (0.7.0): the daily report for Abigail, from LightningStep ----------
+// Mendy, 28 Dec 2026. Reads the day from LightningStep (read only, nothing is saved there), shows it, makes the Excel
+// file in Tamara's template and opens a new email to Abigail with Malky, Esther Freund and Mendy copied. Tamara attaches
+// the file, reads it and sends it. The rules and the workbook are in shared/daily-report-rules.js.
+// What it reads, all with Tamara's own sign-in:
+//   - census by payor: /dbkeymetrics/censusbydaterange for the day, PHP (219, 233) and IOP (20, 230); and for the last
+//     open day before, to find program and payor changes;
+//   - who was in group: the day's group marks (the Attendance page's lists and each group's page), the same reads as
+//     Morning check; the absence reason from each absence note;
+//   - other visits: Staff Documentation's notes and assessments for the day (group notes and GABA notes left out, only
+//     CrossHope's own patients);
+//   - admissions and discharges (findAdmissions, findDischarges), and for each admission whether a biopsych and a visit
+//     with Trish are on the chart since the admission.
+var EOD = (function () {
+  var $id = function (id) { return document.getElementById(id); };
+  var esc = function (s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); };
+  var tok = function () { return document.querySelector('meta[name="csrf-token"]').content; };
+  var COLOR = '#1d4ed8', LOC = 21, P2 = ['PHP', 'IOP'];
+  var state = { running: false, gen: 0, day: '', rep: null, info: null, msg: '' };
+
+  function todayCT() {
+    var p = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Chicago', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date());
+    var g = function (t) { return (p.find(function (x) { return x.type === t; }) || {}).value; };
+    return g('year') + '-' + g('month') + '-' + g('day');
+  }
+  function dayLabel(iso) {
+    var m = String(iso || '').match(/^(\d{4})-(\d{2})-(\d{2})$/); if (!m) return iso;
+    return ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'][new Date(Date.UTC(+m[1], +m[2] - 1, +m[3])).getUTCDay()] + ' ' + m[2] + '/' + m[3] + '/' + m[1].slice(2);
+  }
+  async function readJson(url, body) {
+    var t = tok();
+    var r = await chotFetch(url, { method: 'POST', credentials: 'same-origin', headers: { 'X-CSRF-TOKEN': t, 'X-Requested-With': 'XMLHttpRequest', 'Accept': 'application/json' }, body: new URLSearchParams(Object.assign({ _token: t }, body)) }, 'read');
+    var txt = ''; try { txt = await r.text(); } catch (e) {}
+    var j = null; try { j = JSON.parse(txt); } catch (e) {}
+    if (!r.ok || !j) throw new Error('LightningStep didn\'t answer ' + url + ' (' + (r.status || 'no answer') + '). Make sure you are signed in, then click Check again.');
+    return j;
+  }
+  async function getHtml(url) {
+    var r = await chotFetch(url, { credentials: 'same-origin', headers: { 'X-Requested-With': 'XMLHttpRequest' } }, 'read');
+    var h = await r.text();
+    if (/name=["']password["']/i.test(h) && /\/(auth\/)?login/i.test(String(r.url || '') + h.slice(0, 4000))) throw new Error('LightningStep signed you out. Sign in, then click Check again.');
+    if (!r.ok) throw new Error('LightningStep answered ' + r.status + ' on ' + url.split('?')[0] + '.');
+    return h;
+  }
+  async function noteText(id) {
+    var d = new DOMParser().parseFromString(await getHtml('/groupnote/' + id + '/edit'), 'text/html'), f = d.getElementById('frmgroup');
+    if (!f) throw new Error('no note on the page');
+    var el = f.querySelector('[name="data"]'); return el ? el.value || '' : '';
+  }
+  async function pool(items, n, f) { var i = 0; await Promise.all(Array.from({ length: Math.min(n, items.length) }, async function () { while (i < items.length) { var k = i++; await f(items[k]); } })); }
+  var cidOf = function (link) { var m = String(link || '').match(/\/client\/index\/(\d+)/); return m ? Number(m[1]) : 0; };
+  var progOf = function (name) { return attProgram(attStrip(name)); }; // 'PHP', 'IOP' or ''
+  var outpatient = function (name) { var s = attStrip(name); return /^(OP|OBOT)/i.test(s) && !/gaba|springs|nightingale/i.test(s); };
+
+  async function load(day) {
+    var prev = mcPrevWeekday(day);
+    var cen = function (d, id) { return readJson('/dbkeymetrics/censusbydaterange', { datefrom: d, dateto: d, pgm_id: id, location_id: LOC }); };
+    var att = { location_id: LOC, datechosen: day, service_id: 0, draw: 1, start: 0, length: 2000 };
+    var docs = { datestart: day, dateend: day, location_id: LOC, staff_id: 0, client_id: 0, signed: '', episode_type: '', draw: 1, start: 0, length: 1000 };
+    var win = { draw: 1, start: 0, length: -1, datefrom: prev, dateto: day, locationId: String(LOC) };
+    var ids = [219, 233, 20, 230];
+    var res = await Promise.all(ids.map(function (id) { return cen(day, id); }).concat(ids.map(function (id) { return cen(prev, id); }), [
+      readJson('/attendance/enrolleddatatable', att), readJson('/attendance/attendeddatatable', att),
+      readJson('/groupsession/listsupervisor', { datestart: day, dateend: day, provider_id: 0, location_id: LOC, subprogram_id: 0 }),
+      readJson('/dbadmission/findAdmissions', win), readJson('/dbadmission/findDischarges', win),
+      readJson('/dbstaffdoc/getnotes', docs), readJson('/dbstaffdoc/getassessments', docs),
+      readJson('/home/census', { draw: 1, start: 0, length: 5000, 'programfilter[]': 0 })]));
+    var info = { warn: [], other: {}, notRead: 0, prev: prev };
+    // Census: one row per person and program (a program and its copy count once), test patients left out.
+    var census = function (parts) {
+      var out = { PHP: {}, IOP: {} };
+      parts.forEach(function (j, i) { var p = i < 2 ? 'PHP' : 'IOP'; ((j && j.alldata) || []).forEach(function (r) {
+        var nm = attStrip(r.fname) + ' ' + attStrip(r.lname); if (drIsTest(nm)) return;
+        var k = String(r.client_id || r.mrn || attNameKey(nm)); if (!out[p][k]) out[p][k] = { cid: Number(r.client_id) || 0, name: nm.trim(), payor: attStrip(r.payor) };
+      }); });
+      return out;
+    };
+    var today = census(res.slice(0, 4)), before = census(res.slice(4, 8));
+    // Admissions and discharges in the window (the day and the open day before), PHP and IOP, no test patients.
+    var adms = ((res[11] && res[11].data) || []).map(function (r) { return { cid: cidOf(r.clientlink), name: attStrip(r.clientlink), date: isoDate(attStrip(r.dateadmission)), program: attStrip(r.program) }; }).filter(function (r) { return !drIsTest(r.name); });
+    var dcs = ((res[12] && res[12].data) || []).map(function (r) { return { cid: cidOf(r.clientlink), name: attStrip(r.clientlink), date: isoDate(attStrip(r.datedischarge)), program: attStrip(r.program), type: attStrip(r.dctype) }; }).filter(function (r) { return !drIsTest(r.name); });
+    var changes = [], seenChange = {}, admitted = [], discharged = [];
+    var addChange = function (cid, name, text) { var k = (cid || attNameKey(name)) + '|' + text; if (!seenChange[k]) { seenChange[k] = 1; changes.push([name, text]); } };
+    // A move between PHP and IOP (or to outpatient) shows as a discharge and an admission a day apart: it is a status
+    // change, not an admission and a discharge (as on Abigail's dashboard).
+    dcs.filter(function (d) { return d.date === day && progOf(d.program); }).forEach(function (d) {
+      var to = adms.filter(function (a) { return a.cid === d.cid && a.date >= d.date && a.program !== d.program && (progOf(a.program) || outpatient(a.program)); })[0];
+      if (to) addChange(d.cid, d.name, progOf(d.program) + ' to ' + (progOf(to.program) || 'outpatient'));
+      else discharged.push(d);
+    });
+    adms.filter(function (a) { return a.date === day && progOf(a.program); }).forEach(function (a) {
+      var from = dcs.filter(function (d) { return d.cid === a.cid && d.date <= a.date && progOf(d.program) && progOf(d.program) !== progOf(a.program); })[0];
+      if (from) addChange(a.cid, a.name, progOf(from.program) + ' to ' + progOf(a.program)); else admitted.push(a);
+    });
+    // Program and payor changes on the census since the last open day (a Power Edit move shows only here).
+    P2.forEach(function (p) { Object.keys(today[p]).forEach(function (k) {
+      var r = today[p][k], other = p === 'PHP' ? 'IOP' : 'PHP';
+      if (before[other][k] && !before[p][k] && !today[other][k]) addChange(r.cid, r.name, other + ' to ' + p);
+      else if (before[p][k] && before[p][k].payor && r.payor && before[p][k].payor !== r.payor) addChange(r.cid, r.name, before[p][k].payor + ' to ' + r.payor);
+    }); });
+    // Someone on both lists the same day (moved that day): counted where they ended up.
+    var doneDc = {}; dcs.forEach(function (d) { if (d.date === day && progOf(d.program)) doneDc[d.cid + '|' + progOf(d.program)] = 1; });
+    var payors = { PHP: {}, IOP: {} }, totals = { PHP: 0, IOP: 0 };
+    P2.forEach(function (p) { Object.keys(today[p]).forEach(function (k) {
+      var r = today[p][k], other = p === 'PHP' ? 'IOP' : 'PHP';
+      if (today[other][k] && doneDc[r.cid + '|' + p]) return;
+      var b = drBucket(r.payor, p); payors[p][b] = (payors[p][b] || 0) + 1; totals[p]++;
+      if (b === 'Other / self-pay') info.other[r.payor || '(no payor)'] = (info.other[r.payor || '(no payor)'] || 0) + 1;
+    }); });
+    // Group attendance: the marks in the day's PHP and IOP groups.
+    var sessions = pickSessions(res[10], LOC), enrolled = parseEnrolledRows(res[8].data), attended = parseAttendedRows(res[9].data), rows = {};
+    for (var pi = 0; pi < 2; pi++) {
+      var p = P2[pi], s = sessions[p] || [], roster = [];
+      if (s.length === 1) roster = parseSessionRoster(await getHtml('/groupsession/' + s[0].id + '/edit'));
+      rows[p] = joinAttendance(enrolled, attended, roster, p).filter(function (r) { return !drIsTest(r.name); });
+      var onCensus = rows[p].filter(function (r) { return !r.notOnCensus; }).length;
+      if (onCensus && !s.length) info.warn.push('No ' + p + ' group in LightningStep that day, so nobody in ' + p + ' shows as in group. Christy makes it with Take attendance.');
+      if (s.length > 1) info.warn.push('There are ' + s.length + ' ' + p + ' groups that day. Tell Mendy which one stays; the marks were read from neither.');
+    }
+    var goneKeys = {}; dcs.forEach(function (d) { if (d.date <= day) goneKeys[attNameKey(d.name)] = 1; });
+    var groupRows = [], absences = [], unmarked = [], inGroup = { PHP: 0, IOP: 0 }, absent = [];
+    P2.forEach(function (p) { rows[p].forEach(function (r) {
+      if (r.mark === 1) { groupRows.push([drFirstLast(r.name), p]); inGroup[p]++; }
+      else if (r.mark === 2 || r.mark === 3) absent.push({ r: r, p: p });
+      else if (!r.notOnCensus && !goneKeys[r.key]) { unmarked.push(r.short); absences.push([drFirstLast(r.name), 'Not marked in LightningStep yet']); }
+    }); });
+    await pool(absent, 4, async function (a) { var t = ''; if (a.r.noteId) { try { t = await noteText(a.r.noteId); } catch (e) { info.notRead++; } } a.reason = drAbsReason(a.r.mark, t); });
+    absent.forEach(function (a) { absences.push([drFirstLast(a.r.name), a.reason]); });
+    if (unmarked.length) info.warn.push(unmarked.length + ' on the census not marked in group yet: ' + unmarked.join(', ') + '. They are listed under Absences as "Not marked". Ask Christy to mark them (Take attendance), then click Check again.');
+    // Other visits: notes and assessments that day for CrossHope's own patients.
+    var ours = {}, oursId = {};
+    ((res[15] && res[15].data) || []).forEach(function (r) { if (/cross\s*hope/i.test(attStrip(r.location)) && !/gaba|springs|nightingale/i.test(attStrip(r.pgmname))) { ours[attNameKey(r.lnamefname)] = 1; oursId[Number(r.client_id)] = 1; } });
+    P2.forEach(function (p) { Object.keys(today[p]).forEach(function (k) { ours[attNameKey(today[p][k].name)] = 1; if (today[p][k].cid) oursId[today[p][k].cid] = 1; }); });
+    adms.concat(dcs).forEach(function (x) { if (progOf(x.program) || outpatient(x.program)) { ours[attNameKey(x.name)] = 1; if (x.cid) oursId[x.cid] = 1; } });
+    var visits = [], seenV = {};
+    ((res[13] && res[13].data) || []).concat((res[14] && res[14].data) || []).forEach(function (d) {
+      var name = attStrip(d.notename || d.assessname), who = attStrip(d.clientname);
+      if (drSkipDoc(name, d.tablename) || drIsTest(who)) return;
+      if (!(Number(d.client_id) && oursId[Number(d.client_id)]) && !ours[attNameKey(who)]) return;
+      var row = [drFirstLast(who) + '/' + drStaffFirst(d.staffname), drService(name, d.staffname)], k = row.join('|');
+      if (!seenV[k]) { seenV[k] = 1; visits.push(row); }
+    });
+    visits.sort(function (a, b) { return a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0; });
+    groupRows.sort(function (a, b) { return a[1] !== b[1] ? (a[1] === 'PHP' ? -1 : 1) : a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0; });
+    // Admissions: was the biopsych done, and did Trish see them, since the admission?
+    var admissions = [];
+    await pool(admitted, 3, async function (a) {
+      var bio = false, trish = false;
+      try {
+        var q = { datestart: a.date, dateend: day, location_id: LOC, staff_id: 0, client_id: a.cid, signed: '', episode_type: '', draw: 1, start: 0, length: 500 };
+        var two = await Promise.all([readJson('/dbstaffdoc/getnotes', q), readJson('/dbstaffdoc/getassessments', q)]);
+        (two[0].data || []).concat(two[1].data || []).forEach(function (d) {
+          if (d.client_id != null && String(d.client_id) !== '' && Number(d.client_id) !== a.cid) return;
+          if (/biopsych/i.test(attStrip(d.notename || d.assessname))) bio = true;
+          if (drIsTrish(d.staffname)) trish = true;
+        });
+        a.assessed = drAssessed(bio, trish);
+      } catch (e) { a.assessed = 'Not checked'; info.warn.push('Couldn\'t check ' + attShort(a.name) + '\'s chart for the biopsych and Trish\'s visit.'); }
+    });
+    admitted.forEach(function (a) { admissions.push([a.name, a.assessed]); });
+    var discharges = discharged.map(function (d) { return [d.name, drDcReason(d.type)]; });
+    if (info.notRead) info.warn.push(info.notRead + ' absence note(s) couldn\'t be read, so their reason shows as Not given. Click Check again.');
+    return { rep: { day: day, payors: payors, totals: totals, inGroup: inGroup, attendance: visits.concat(groupRows), admissions: admissions, absences: absences, discharges: discharges, changes: changes }, info: info };
+  }
+
+  function box() {
+    var b = document.createElement('div'); b.id = 'chot-eod';
+    b.style.cssText = 'position:fixed;top:30px;left:50%;transform:translateX(-50%);z-index:2147483647;background:#fff;border:3px solid ' + COLOR + ';border-radius:12px;padding:16px;width:min(920px,96vw);max-height:calc(100vh - 60px);overflow:auto;font:15px system-ui,"Segoe UI",sans-serif;color:#111;box-shadow:0 10px 30px rgba(0,0,0,.3)';
+    b.innerHTML = '<div style="display:flex;justify-content:space-between;align-items:center"><b style="font-size:18px">End of day report</b><span>' +
+      '<button type="button" id="chot-eod-again" style="border:1px solid #ccc;background:#fff;border-radius:6px;padding:4px 10px;cursor:pointer;margin-right:6px">Check again</button>' +
+      '<button type="button" id="chot-eod-x" title="Close" style="border:0;background:none;font-size:22px;cursor:pointer">&times;</button></span></div>' +
+      '<div style="margin-top:8px">Day: <input type="date" id="chot-eod-date" max="' + todayCT() + '" value="' + state.day + '" style="font-size:15px;padding:3px 6px"></div><div id="chot-eod-body"></div>';
+    document.body.appendChild(b);
+    $id('chot-eod-x').onclick = function () { if (state.running) { alert('Still reading. Please wait a moment.'); return; } b.remove(); };
+    $id('chot-eod-again').onclick = function () { if (!state.running) refresh(); };
+    $id('chot-eod-date').onchange = function () { var v = this.value; if (state.running || !/^\d{4}-\d{2}-\d{2}$/.test(v) || v > todayCT()) { this.value = state.day; return; } state.day = v; refresh(); };
+  }
+  function table(head, rows, empty) {
+    if (!rows.length) return '<div style="color:#6b7280;font-size:14px;margin:2px 0 8px">' + esc(empty) + '</div>';
+    return '<table style="width:100%;border-collapse:collapse;font-size:14px;margin:2px 0 8px"><tr>' + head.map(function (h) { return '<th style="text-align:left;background:#dce9ed;padding:3px 6px">' + esc(h) + '</th>'; }).join('') + '</tr>' +
+      rows.map(function (r) { return '<tr style="border-top:1px solid #e5e7eb">' + r.map(function (c) { return '<td style="padding:3px 6px">' + esc(c) + '</td>'; }).join('') + '</tr>'; }).join('') + '</table>';
+  }
+  function draw() {
+    var body = $id('chot-eod-body'); if (!body) return;
+    var rep = state.rep, info = state.info, h = '';
+    if (state.msg) h += '<div style="margin:8px 0;padding:8px 10px;border-radius:8px;background:#f1f5f9">' + state.msg + '</div>';
+    if (!rep) { body.innerHTML = h; return; }
+    var closed = mcHoliday(rep.day) || (/^(Saturday|Sunday)/.test(dayLabel(rep.day)) ? 'the weekend' : '');
+    h += '<div style="margin-top:8px;font-size:16px">Report for <b>' + esc(dayLabel(rep.day)) + '</b>' + (rep.day === todayCT() ? ' (today)' : '') + (closed ? ' <span style="color:#991b1b;font-weight:700">Clinic closed: ' + esc(closed) + '</span>' : '') + '</div>';
+    if (info.warn.length) h += '<div style="margin:8px 0;padding:8px 12px;border-radius:8px;background:#fef3c7;border:2px solid #d97706;color:#78350f"><b>Check before sending:</b><ul style="margin:4px 0 0 18px;padding:0">' + info.warn.map(function (w) { return '<li>' + esc(w) + '</li>'; }).join('') + '</ul></div>';
+    h += '<div style="margin:10px 0;display:flex;gap:8px;flex-wrap:wrap;align-items:center">' +
+      '<button type="button" id="chot-eod-xlsx" style="padding:8px 14px;border-radius:8px;border:0;background:#15803d;color:#fff;font-weight:700;cursor:pointer">1. Download the Excel report</button>' +
+      '<button type="button" id="chot-eod-mail" style="padding:8px 14px;border-radius:8px;border:0;background:' + COLOR + ';color:#fff;font-weight:700;cursor:pointer">2. Open the email (Outlook)</button>' +
+      '<a id="chot-eod-mailto" href="#" style="font-size:13px;color:#1a73e8">or in your mail app</a></div>' +
+      '<div style="font-size:13px;color:#555;margin-bottom:6px">The email goes to Abigail, with Malky, Esther Freund and Mendy copied. Attach the file you downloaded (it\'s in Downloads), read it over, then send.</div>';
+    var pay = function (p) { return DR_PAYORS[p].filter(function (n) { return rep.payors[p][n]; }).map(function (n) { return [n, String(rep.payors[p][n])]; }).concat([['Total ' + p, String(rep.totals[p])]]); };
+    h += '<div style="display:flex;gap:16px;flex-wrap:wrap"><div style="flex:1;min-width:260px"><b>PHP census by payor</b>' + table(['Payor', 'Clients'], pay('PHP'), '') + '</div><div style="flex:1;min-width:260px"><b>IOP census by payor</b>' + table(['Payor', 'Clients'], pay('IOP'), '') + '</div></div>';
+    var oth = Object.keys(info.other); if (oth.length) h += '<div style="font-size:13px;color:#555;margin:-4px 0 8px">In Other / self-pay: ' + esc(oth.map(function (k) { return k + ' (' + info.other[k] + ')'; }).join(', ')) + '</div>';
+    h += '<b>Attendance</b> <span style="color:#555;font-size:14px">(in group: PHP ' + rep.inGroup.PHP + ', IOP ' + rep.inGroup.IOP + ')</span>' + table(['Name', 'Program / service'], rep.attendance, 'Nobody yet.');
+    h += '<b>Admissions</b>' + table(['Name', 'Assessed?'], rep.admissions, 'None.');
+    h += '<b>Absences</b>' + table(['Name', 'Reason'], rep.absences, 'None.');
+    h += '<b>Discharges</b>' + table(['Name', 'Reason'], rep.discharges, 'None.');
+    h += '<b>Status changes (program or payor)</b>' + table(['Name', 'Change'], rep.changes, 'None.');
+    h += '<div style="font-size:13px;color:#555;margin-top:6px">Drug tests aren\'t in LightningStep\'s notes, so add them in the Excel file. A therapist\'s note shows as Individual therapy and Trish\'s as Prescriber visit: change it in the file if it was a telehealth visit.</div>';
+    body.innerHTML = h;
+    $id('chot-eod-xlsx').onclick = download;
+    $id('chot-eod-mail').onclick = function () { window.open(drComposeUrl(drSubject(rep.day), drMailBody(rep, dayLabel(rep.day))), '_blank', 'noopener'); };
+    $id('chot-eod-mailto').onclick = function (e) { e.preventDefault(); location.href = drMailto(drSubject(rep.day), drMailBody(rep, dayLabel(rep.day))); };
+  }
+  function download() {
+    var rep = state.rep; if (!rep) return;
+    var blob = new Blob([drWorkbook(rep)], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+    var a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = drFileName(rep.day);
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(function () { URL.revokeObjectURL(a.href); }, 60000);
+  }
+  async function refresh() {
+    var gen = ++state.gen, day = state.day;
+    state.running = true; state.rep = null; state.msg = 'Reading LightningStep...'; draw();
+    try {
+      var r = await load(day);
+      if (gen !== state.gen || day !== state.day) return;
+      state.rep = r.rep; state.info = r.info; state.msg = '';
+    } catch (e) { if (gen === state.gen) state.msg = '<span style="color:#b91c1c">' + esc(e.message || e) + '</span>'; }
+    finally { if (gen === state.gen) { state.running = false; draw(); } }
+  }
+  function open() {
+    var old = $id('chot-eod'); if (old) { old.remove(); return; }
+    state.day = todayCT(); state.rep = null; state.msg = '';
+    box(); refresh();
+  }
+  return { open: open, busy: function () { return state.running; } };
+})();
+
   } // end of lightningStep()
 
   // ---------- start ----------
@@ -4469,6 +4924,8 @@ var MC = (function () {
         leftPage: leftPage,
         mcAbsence: mcAbsence, mcAbsenceText: mcAbsenceText, mcPrevWeekday: mcPrevWeekday, mcStatus: mcStatus, mcAwayBefore: mcAwayBefore, mcCleanReason: mcCleanReason, mcHoliday: mcHoliday, MC_REASONS: MC_REASONS,
         attNameKey: attNameKey, attShort: attShort, attProgram: attProgram, parseEnrolledRows: parseEnrolledRows, parseAttendedRows: parseAttendedRows, pickSessions: pickSessions, parseSessionRoster: parseSessionRoster, joinAttendance: joinAttendance, admissionStartedAfter: admissionStartedAfter, ATT_PROGRAMS: ATT_PROGRAMS,
+        DR_PAYORS: DR_PAYORS, drBucket: drBucket, drIsTest: drIsTest, drFirstLast: drFirstLast, drStaffFirst: drStaffFirst, drIsTrish: drIsTrish, drService: drService, drSkipDoc: drSkipDoc, drAssessed: drAssessed, drDcReason: drDcReason, drAbsReason: drAbsReason,
+        drSerial: drSerial, drFileName: drFileName, drSubject: drSubject, drMailBody: drMailBody, drComposeUrl: drComposeUrl, drMailto: drMailto, drLayout: drLayout, drSheet1: drSheet1, drSheet2: drSheet2, drWorkbook: drWorkbook, drCrc: drCrc, DR_TO: DR_TO, DR_CC: DR_CC,
         practiceOn: practiceOn, guard: guard, isWrite: isWrite, savesWhenOpened: savesWhenOpened, fieldNames: fieldNames, chotFetch: chotFetch, press: press, guardOpen: guardOpen
       };
     }

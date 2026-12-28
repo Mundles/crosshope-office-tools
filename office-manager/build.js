@@ -27,6 +27,7 @@ const PARTS = [
   'shared/chart-rules.js',
   'shared/attendance-rules.js',
   'shared/morning-check-rules.js',
+  'shared/daily-report-rules.js',
   'shared/pdf-reader.js',
   // the New letter button's SharePoint side (runs on restaurabh.sharepoint.com)
   'tools/new-letter.js',
@@ -45,6 +46,7 @@ const PARTS = [
   'tools/todays-list.js',
   'tools/attendance.js',
   'tools/morning-check.js',
+  'tools/daily-report.js',
   'core/start.js'
 ];
 

@@ -321,3 +321,92 @@ test('Morning check 0.6.3: three more excused reasons, same order as C.A. Tools 
   assert.strictEqual(S({ mark: 2, noteId: 7 }, { signed: false, empty: false, text: txt }).reason, 'Out of town (family visit)');
   assert.strictEqual(S({ mark: 2, noteId: 7 }, { signed: false, empty: false, text: T.mcAbsenceText(2, 'Jail or lockup') }).reason, 'Jail or lockup');
 });
+
+// ---------- End of day report (0.7.0) ----------
+test('drBucket puts LightningStep payor names in the template rows', () => {
+  assert.strictEqual(T.drBucket('Ambetter of Arkansas', 'PHP'), 'Ambetter');
+  assert.strictEqual(T.drBucket('Ambetter Health of Alabama', 'PHP'), 'Ambetter');
+  assert.strictEqual(T.drBucket('Arkansas Total Care', 'PHP'), 'AR Total Care');
+  assert.strictEqual(T.drBucket('Medicaid Arkansas', 'IOP'), 'Arkansas Medicaid');
+  assert.strictEqual(T.drBucket('Medicaid Arkansas', 'PHP'), 'Other / self-pay', 'the PHP list has no Medicaid row');
+  assert.strictEqual(T.drBucket('Anthem Blue Cross Blue Shield', 'PHP'), 'BCBS');
+  assert.strictEqual(T.drBucket('BCBS Arkansas', 'IOP'), 'BCBS');
+  assert.strictEqual(T.drBucket('Caresource Arkansas', 'PHP'), 'CareSource');
+  assert.strictEqual(T.drBucket('UnitedHealthcare Community Plan', 'PHP'), 'UnitedHealthcare');
+  assert.strictEqual(T.drBucket('', 'PHP'), 'Other / self-pay');
+  assert.strictEqual(T.drBucket('Some New Plan', 'IOP'), 'Other / self-pay');
+});
+
+test('names, staff and services for the report', () => {
+  assert.strictEqual(T.drFirstLast('Testperson, Demo'), 'Demo Testperson');
+  assert.strictEqual(T.drFirstLast('Demo Testperson'), 'Demo Testperson');
+  assert.strictEqual(T.drStaffFirst('Sullivan, Edison'), 'Edison');
+  assert.strictEqual(T.drStaffFirst('Blair, Trisha'), 'Trish');
+  assert.strictEqual(T.drService('Individual Note', 'Sullivan, Edison'), 'Individual therapy');
+  assert.strictEqual(T.drService('Custom Physician Note', 'Blair, Trisha'), 'Prescriber visit');
+  assert.strictEqual(T.drService('Biopsychosocial Assessment AR', 'Taute, Connie'), 'Biopsychosocial assessment');
+  assert.ok(T.drSkipDoc('PHP (Cross Hope By Restaura)', 'groupnotes'));
+  assert.ok(T.drSkipDoc('GABA Individual Note', 'formdata'));
+  assert.ok(!T.drSkipDoc('Individual Note', 'prognotes'));
+  assert.ok(T.drIsTest('Demo Wizardtest') && !T.drIsTest('Jane Sample'));
+});
+
+test('Assessed?, absence reasons and discharge types', () => {
+  assert.strictEqual(T.drAssessed(true, true), 'Both');
+  assert.strictEqual(T.drAssessed(true, false), 'Biopsych');
+  assert.strictEqual(T.drAssessed(false, true), 'Trish');
+  assert.strictEqual(T.drAssessed(false, false), 'No');
+  assert.strictEqual(T.drAbsReason(2, 'Client was absent from group today (excused). Reason: Hospital.'), 'Hospital');
+  assert.strictEqual(T.drAbsReason(3, 'Client was absent from group today (unexcused).'), 'Not given (unexcused)');
+  assert.strictEqual(T.drAbsReason(2, 'Client was absent from group today (unexcused). Reason: No call, no show.'), 'Not given (excused)', 'a line that disagrees with the mark gives no reason');
+  assert.strictEqual(T.drAbsReason(0, ''), 'Not marked in LightningStep yet');
+  assert.strictEqual(T.drDcReason('Discharge Against Staff Advice'), 'Against Staff Advice');
+  assert.strictEqual(T.drDcReason('Transfer to Different Level of Care'), 'Transfer to Different Level of Care');
+});
+
+test('file name, subject, date number and the email address lines', () => {
+  assert.strictEqual(T.drSerial('2026-12-23'), 46379, 'the template\'s 12/23/2026');
+  assert.strictEqual(T.drFileName('2026-12-28'), 'Crosshope_Daily_Census_Template 12 28 26.xlsx');
+  assert.strictEqual(T.drSubject('2026-12-28'), 'Daily Report 12/28/26');
+  const u = T.drComposeUrl('Daily Report 12/28/26', 'Hi\n\nThanks');
+  assert.ok(u.startsWith('https://outlook.office.com/mail/deeplink/compose?to=astoll%40restaurabh.com&cc=mkrel%40restaurabh.com,esther%40wellstonegp.com,mteitlebaum%40restaurabh.com&'));
+  assert.ok(u.includes('body=Hi%0A%0AThanks'));
+  assert.ok(T.drMailto('S', 'B').startsWith('mailto:astoll@restaurabh.com?cc='));
+});
+
+function rep(n) {
+  return { day: '2026-12-23', payors: { PHP: { Ambetter: 2, BCBS: 1 }, IOP: { 'Arkansas Medicaid': 3 } }, totals: { PHP: 3, IOP: 3 }, inGroup: { PHP: 2, IOP: 2 },
+    attendance: Array.from({ length: n }, (_, i) => ['Mock' + i + ' Person', i % 2 ? 'IOP' : 'PHP']).concat([['Demo Testperson/Edison', 'Individual therapy']]),
+    admissions: [['Demo Newperson', 'Both']], absences: Array.from({ length: Math.max(1, n - 40) }, (_, i) => ['Away' + i + ' Person', 'Hospital']),
+    discharges: [], changes: [['Demo Mover', 'PHP to IOP']] };
+}
+test('the layout is the template\'s when it fits, and grows when it doesn\'t', () => {
+  const a = T.drLayout(rep(4));
+  assert.deepStrictEqual(a.secs.map(s => [s.head, s.first, s.last]), [[22, 24, 32], [34, 36, 44], [46, 48, 56], [58, 60, 68]]);
+  assert.strictEqual(a.end, 69);
+  const b = T.drLayout(rep(55));
+  assert.deepStrictEqual(b.secs[1].last - b.secs[1].first + 1, 15, '15 absences make that section 15 rows');
+  assert.ok(b.end >= 24 + 56, 'the attendance list fits');
+  const x = T.drSheet1(rep(55));
+  assert.ok(x.includes('COUNTIF(C24:C' + (b.end - 1) + ',&quot;PHP&quot;)'), 'the attendance count covers every row');
+  assert.ok(x.includes('<xm:sqref>F' + b.secs[1].first + ':F' + b.secs[1].last + '</xm:sqref>'), 'the reason dropdown covers the grown section');
+});
+
+test('the workbook is a zip Excel can open: every file listed, sizes and checksums right', () => {
+  const z = T.drWorkbook(rep(4));
+  const dv = new DataView(z.buffer, z.byteOffset, z.byteLength);
+  const eocd = z.length - 22;
+  assert.strictEqual(dv.getUint32(eocd, true), 0x06054b50);
+  const n = dv.getUint16(eocd + 10, true); let p = dv.getUint32(eocd + 16, true);
+  const names = [];
+  for (let i = 0; i < n; i++) {
+    assert.strictEqual(dv.getUint32(p, true), 0x02014b50);
+    const crc = dv.getUint32(p + 16, true), size = dv.getUint32(p + 20, true), nl = dv.getUint16(p + 28, true), off = dv.getUint32(p + 42, true);
+    const name = Buffer.from(z.subarray(p + 46, p + 46 + nl)).toString(); names.push(name);
+    const lnl = dv.getUint16(off + 26, true), data = z.subarray(off + 30 + lnl, off + 30 + lnl + size);
+    assert.strictEqual(T.drCrc(data), crc, name + ' checksum');
+    if (name === 'xl/worksheets/sheet1.xml') { const s = Buffer.from(data).toString(); assert.ok(s.includes('>Demo Testperson/Edison<') && s.includes('<v>46379</v>')); }
+    p += 46 + nl;
+  }
+  assert.deepStrictEqual(names.sort(), ['[Content_Types].xml', '_rels/.rels', 'docProps/app.xml', 'docProps/core.xml', 'xl/_rels/workbook.xml.rels', 'xl/styles.xml', 'xl/theme/theme1.xml', 'xl/workbook.xml', 'xl/worksheets/sheet1.xml', 'xl/worksheets/sheet2.xml']);
+});

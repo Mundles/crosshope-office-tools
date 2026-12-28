@@ -28,7 +28,10 @@
     /^\/dbstaffdoc\/getnotes(?:[?#]|$)/,
     /^\/dbstaffdoc\/getassessments(?:[?#]|$)/,
     // 0.6.0, Morning check: the discharges list (findDischarges, read live 17 Dec 2026: it only lists discharges).
-    /^\/dbadmission\/findDischarges(?:[?#]|$)/
+    /^\/dbadmission\/findDischarges(?:[?#]|$)/,
+    // 0.7.0, End of day report (read live 28 Dec 2026: they only list): the day's admissions and the census by payor.
+    /^\/dbadmission\/findAdmissions(?:[?#]|$)/,
+    /^\/dbkeymetrics\/censusbydaterange(?:[?#]|$)/
   ];
   // GET addresses that make a record just by being opened.
   //   /ice/create        makes a blank "Pre-Inquiry" row every time the page opens.

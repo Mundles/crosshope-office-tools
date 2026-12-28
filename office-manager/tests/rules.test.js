@@ -418,6 +418,12 @@ test('review fixes: visits leave out paperwork and stray drafts; named plans bef
   assert.ok(!T.drIsVisit('Pre Admission Screening', true));
   assert.ok(!T.drIsVisit('Discharge Summary', true));
   assert.ok(!T.drIsVisit('Some Form', false), 'an unsigned draft of anything else is not');
+  assert.ok(!T.drIsVisit('Biopsychosocial Assessment AR', false), 'an unsigned biopsych is an intake draft, not a visit');
+  assert.ok(T.drIsVisit('Biopsychosocial Assessment AR', true));
+  assert.ok(T.drPayorChanged('Ambetter of Arkansas', 'BCBS Arkansas', 'PHP'));
+  assert.ok(!T.drPayorChanged('BCBS Arkansas', 'Anthem Blue Cross Blue Shield', 'PHP'), 'the same row is no change');
+  assert.ok(T.drPayorChanged('Self Pay', 'Medicare Part B', 'PHP'), 'two different payors in Other / self-pay is a change');
+  assert.ok(!T.drPayorChanged('Self-Pay', 'self pay', 'PHP'));
   assert.strictEqual(T.drBucket('UnitedHealthcare Community Plan Medicaid', 'IOP'), 'UnitedHealthcare');
   assert.strictEqual(T.drBucket('CareSource Arkansas Medicaid PASSE', 'IOP'), 'CareSource');
   const b = T.drMailBody({ totals: { PHP: 1, IOP: 1 }, inGroup: { PHP: 1, IOP: 0 }, admissions: [], discharges: [], absences: [['A', 'x'], ['B', 'y'], ['C', 'Not marked in LightningStep yet']], notMarked: 1, changes: [] }, 'Monday 12/28/26');

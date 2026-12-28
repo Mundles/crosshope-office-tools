@@ -65,7 +65,14 @@
   var drIsVisit = function (docName, signed) {
     var n = attStrip(docName);
     if (/treatment plan|tx plan|master plan|review|release|\broi\b|consent|discharge|aftercare|summary|face ?sheet|financial|orientation|safety plan|screening|pre.?admission|inquiry|intake|crisis plan|agreement/i.test(n)) return false;
-    return signed || /individual|physician|psych|biopsych|history and physical|medication|progress/i.test(n);
+    // A draft (not signed) counts only for a therapy or progress note written that day: the intake links make biopsych,
+    // H&P and psych eval drafts on one click (second review).
+    return signed || /individual|progress/i.test(n);
+  };
+  // A payor change: into another template row, or between two different payors that both land in Other / self-pay.
+  var drPayorChanged = function (a, b, prog) {
+    var ba = drBucket(a, prog), bb = drBucket(b, prog), norm = function (x) { return attStrip(x).toLowerCase().replace(/[^a-z0-9]/g, ''); };
+    return ba !== bb || (ba === 'Other / self-pay' && norm(a) !== norm(b));
   };
   var drAssessed = function (bio, trish) { return bio && trish ? 'Both' : bio ? 'Biopsych' : trish ? 'Trish' : 'No'; };
   // "Discharge Against Staff Advice" -> "Against Staff Advice"

@@ -85,16 +85,20 @@ var EOD = (function () {
     // A move between PHP and IOP (or to outpatient) shows as a discharge and an admission a day apart: it is a status
     // change, not an admission and a discharge (as on Abigail's dashboard).
     var inDay = function (x) { return x.date > prev && x.date <= day; };
+    // Second review: a copy swap (PHP 219 to "PHP." 233, IOP 20 to 230) is a discharge and an admission on the same day in the
+    // same program family with a different program name. A readmission days later, or a same-day admit and discharge in one
+    // program, is real and counts.
+    var swap = function (d, a) { return d.cid === a.cid && d.date === a.date && progOf(d.program) && progOf(d.program) === progOf(a.program) && d.program !== a.program; };
     dcs.filter(function (d) { return inDay(d) && progOf(d.program); }).forEach(function (d) {
       var later = adms.filter(function (a) { return a.cid === d.cid && a.date >= d.date; });
-      if (later.some(function (a) { return progOf(a.program) === progOf(d.program); })) return; // back in the same program (a copy swap): no change
+      if (later.some(function (a) { return swap(d, a); })) return; // a copy swap: no change
       var to = later.filter(function (a) { return (progOf(a.program) && progOf(a.program) !== progOf(d.program)) || outpatient(a.program); })[0];
       if (to) addChange(d.cid, d.name, progOf(d.program) + ' to ' + (progOf(to.program) || 'outpatient'));
       else discharged.push(d);
     });
     adms.filter(function (a) { return inDay(a) && progOf(a.program); }).forEach(function (a) {
       var earlier = dcs.filter(function (d) { return d.cid === a.cid && d.date <= a.date && progOf(d.program); });
-      if (earlier.some(function (d) { return progOf(d.program) === progOf(a.program); })) return; // a copy swap, not an admission
+      if (earlier.some(function (d) { return swap(d, a); })) return; // a copy swap, not an admission
       var from = earlier.filter(function (d) { return progOf(d.program) !== progOf(a.program); })[0];
       if (from) addChange(a.cid, a.name, progOf(from.program) + ' to ' + progOf(a.program)); else admitted.push(a);
     });
@@ -102,7 +106,7 @@ var EOD = (function () {
     P2.forEach(function (p) { Object.keys(today[p]).forEach(function (k) {
       var r = today[p][k], other = p === 'PHP' ? 'IOP' : 'PHP';
       if (before[other][k] && !before[p][k] && !today[other][k]) addChange(r.cid, r.name, other + ' to ' + p);
-      else if (before[p][k] && before[p][k].payor && r.payor && drBucket(before[p][k].payor, p) !== drBucket(r.payor, p)) addChange(r.cid, r.name, before[p][k].payor + ' to ' + r.payor); // the same payor written another way isn't a change
+      else if (before[p][k] && before[p][k].payor && r.payor && drPayorChanged(before[p][k].payor, r.payor, p)) addChange(r.cid, r.name, before[p][k].payor + ' to ' + r.payor); // the same payor written another way isn't a change
     }); });
     // Someone on both lists the same day (moved that day): counted where they ended up.
     var doneDc = {}; dcs.forEach(function (d) { if (inDay(d) && progOf(d.program)) doneDc[d.cid + '|' + progOf(d.program)] = 1; });
@@ -123,7 +127,7 @@ var EOD = (function () {
       if (onCensus && !s.length) info.warn.push('No ' + p + ' group in LightningStep that day, so nobody in ' + p + ' shows as in group. Christy makes it with Take attendance.');
       if (s.length > 1) info.warn.push('There are ' + s.length + ' ' + p + ' groups that day. Tell Mendy which one stays; the marks were read from neither.');
     }
-    var goneKeys = {}; dcs.forEach(function (d) { if (d.date <= day && progOf(d.program)) goneKeys[attNameKey(d.name) + '|' + progOf(d.program)] = 1; });
+    var goneKeys = {}; dcs.forEach(function (d) { if (d.date <= day && progOf(d.program) && !adms.some(function (a) { return swap(d, a); })) goneKeys[attNameKey(d.name) + '|' + progOf(d.program)] = 1; });
     var groupRows = [], absences = [], unmarked = [], inGroup = { PHP: 0, IOP: 0 }, absent = [];
     P2.forEach(function (p) { rows[p].forEach(function (r) {
       if (r.mark === 1) { groupRows.push([drFirstLast(r.name), p]); inGroup[p]++; }
@@ -235,7 +239,7 @@ var EOD = (function () {
     finally { if (gen === state.gen) { state.running = false; draw(); } }
   }
   function open() {
-    var old = $id('chot-eod'); if (old) { if (!state.running) old.remove(); return; }
+    var old = $id('chot-eod'); if (old) { if (!state.running) old.remove(); else try { old.animate([{ boxShadow: '0 0 0 8px ' + COLOR }, { boxShadow: '0 0 0 0 ' + COLOR }], { duration: 900 }); } catch (e) {} return; }
     state.day = todayCT(); state.rep = null; state.msg = '';
     box(); refresh();
   }

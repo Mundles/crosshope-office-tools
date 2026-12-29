@@ -1,5 +1,10 @@
 # Office Tools: changes
 
+## 0.8.0 (28 Dec 2026)
+Attendance: **Not here** ("Not here today" on today). For someone checked in AND marked Present in Connie's group who wasn't here (Undo is refused then). It reads LightningStep again and refuses a billed day, a signed note, a note already in error, a note that doesn't match the person or the session, more than one group that day, and two people with one name. After a confirm it marks the group note Entered in Error (`POST /eielog/markeie`), reads the note back, and only then takes the day off the census and retires the attendance row (`DELETE /attendance/unmarkattended/<census>`). Works on earlier days too. Discharge's "attendance after the discharge date" stop now points to it. Help updated.
+Why: a patient marked Present on a day after he left couldn't be discharged from Office Tools.
+Tested: `tests/mock_nothere.py` (new), and live on a demo patient in a practice group (retired after). The first live run caught that earlier days' rows have no inquiry id, so the client and inquiry now come from the note page. Fresh-eyes review: 4 should-fix items, all fixed.
+
 ## 0.6.3 (22 Dec 2026): away reasons
 - Morning check's excused list adds Psychiatric or detox stay, Jail or lockup, and Out of town (family visit), the same words as C.A. Tools 2.9.3. Abigail's dashboard reads these (with Hospital) as away days and leaves them out of Showed up.
 - The reason box is a little wider (240px), so the longer reasons aren't cut off.

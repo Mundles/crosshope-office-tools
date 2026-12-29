@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         CrossHope Office Tools
 // @namespace    https://crosshopetreatment.com/office-tools
-// @version      0.7.1
-// @description  CrossHope office helpers for LightningStep: New patient (PHP, IOP or Outpatient, from the Teams VOB), Chart check, Insurance (a changed insurance), Verify insurance, Emergency contact, Today's list, Attendance (check in), Morning check (the last weekday's PHP and IOP list: absences and their reasons, notes, discharges), End of day report (the daily report for Abigail from LightningStep, in the Excel template, with the email ready), Discharge, ROI, New letter (CrossHope letterhead in Word) and Help. 0.6.3: three more excused reasons (Psychiatric or detox stay, Jail or lockup, Out of town (family visit)). 0.7.0: End of day report. 0.7.1: the report's email opens with the Cc line filled in.
+// @version      0.8.0
+// @description  CrossHope office helpers for LightningStep: New patient (PHP, IOP or Outpatient, from the Teams VOB), Chart check, Insurance (a changed insurance), Verify insurance, Emergency contact, Today's list, Attendance (check in), Morning check (the last weekday's PHP and IOP list: absences and their reasons, notes, discharges), End of day report (the daily report for Abigail from LightningStep, in the Excel template, with the email ready), Discharge, ROI, New letter (CrossHope letterhead in Word) and Help. 0.6.3: three more excused reasons (Psychiatric or detox stay, Jail or lockup, Out of town (family visit)). 0.7.0: End of day report. 0.7.1: the report's email opens with the Cc line filled in. 0.8.0: Attendance's Not here clears a day someone was marked Present in group by mistake (unsigned note, not billed).
 // @author       CrossHope
 // @match        https://chtc.lightningstep.com/*
 // @match        https://restaurabh.sharepoint.com/sites/RestauraBH/*
@@ -28,7 +28,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.7.1';
+  var VERSION = '0.8.0';
   // Written into LightningStep notes so the record shows which tool made the entry.
   var TOOL = 'Office Tools';
 
@@ -889,12 +889,16 @@
     enrolled.concat(attended).forEach(function (c) {
       if (program && c.program !== program) return;
       var k = attNameKey(c.name);
-      if (byKey[k]) return; // the same person can't be both: the first answer wins
+      if (byKey[k]) { byKey[k].dupName = true; return; } // the same person can't be both: the first answer wins. 0.8.0: two census rows with one name key are marked, so nothing acts on the wrong one
       var r = { key: k, name: c.name, short: attShort(c.name), program: c.program, censusId: c.censusId, serviceId: c.serviceId || 0, attended: c.attended, charged: c.charged, hours: c.hours || '', clientId: 0, inquiryId: 0, mark: 0, noteId: 0, enrolled: false };
       byKey[k] = r; rows.push(r);
     });
+    var rosterSeen = {};
     (roster || []).forEach(function (p) {
       var k = attNameKey(p.name), r = byKey[k];
+      // 0.8.0 (review): two people on the group list with one name key would overwrite each other's note id.
+      if (rosterSeen[k]) { if (r) r.dupName = true; return; }
+      rosterSeen[k] = 1;
       if (!r) { r = { key: k, name: p.name, short: attShort(p.name), program: program || '', censusId: 0, serviceId: 0, attended: false, charged: false, hours: '', notOnCensus: true }; byKey[k] = r; rows.push(r); }
       r.clientId = p.clientId; r.inquiryId = p.inquiryId; r.mark = p.mark; r.noteId = p.noteId; r.enrolled = true;
     });
@@ -1520,7 +1524,7 @@ async function pdfText(bytes, inflate) {
     var items = [
       ['New patient', 'newPatient', 'Pick PHP or IOP, or Outpatient. Paste the newest VOB message from the VOB chat in Teams. For PHP or IOP, drop the prescreen PDF too. Outpatient has no prescreen. Check one screen, then save. It makes the inquiry, the insurance, the admission and the allergies, and gives you a message to paste in the VOB chat.'],
       ['Chart check', 'chartCheck', 'Shows what a chart still needs. It only reads the chart. It changes nothing.'],
-      ['Attendance', 'attendance', 'Check in a PHP or IOP patient who came today: click Check in next to their name. It marks the day attended in LightningStep and puts them on the group list for Connie. Undo takes a check-in back until the day is billed or Connie marks them Present in group. Connie marks the group and writes the note.'],
+      ['Attendance', 'attendance', 'Check in a PHP or IOP patient who came today: click Check in next to their name. It marks the day attended in LightningStep and puts them on the group list for Connie. Undo takes a check-in back until the day is billed or Connie marks them Present in group. If someone was marked Present in group but wasn\'t here, click Not here: it clears that day so a discharge can go through (not once Connie signs the note or the day is billed). Connie marks the group and writes the note.'],
       ['Morning check', 'morningCheck', 'Each morning, checks the last weekday\'s PHP and IOP list: who was here, who wasn\'t and why, whose notes aren\'t written or signed, and who was discharged. Pick the reason for an absence whose note isn\'t signed yet. Mark someone nobody marked as absent, with the reason. "Copy the list for Teams" gives Christy and Connie what is theirs.'],
       ['End of day report', 'eodReport', 'Makes the daily report for Abigail from LightningStep: census by payor, who was in group and other visits, admissions (with Assessed: Biopsych, Trish, Both or No), absences with their reasons, discharges, and program or payor changes. Click 1 to download the Excel file and 2 to open the email to Abigail (Malky, Esther Freund and Mendy copied). Attach the file, read it over, then send. It only reads LightningStep. It changes nothing.'],
       ['Today\'s list', 'today', 'Shows the admitted patients that still need something: an insurance that is not verified, no emergency contact, or a consent that is not signed. It only reads. It changes nothing.'],
@@ -2982,7 +2986,7 @@ var DCH = (function () {
         if (!a || !Array.isArray(a.data)) { stop('<span style="color:#b91c1c">Stopped. Nothing was saved. The attendance for ' + mdy(iso) + ' couldn\'t be read. Try again, or tell Mendy.</span>'); return; }
         if (a.data.some(same)) later.push(mdy(iso));
       }
-      if (later.length) { stop('<span style="color:#b91c1c">Stopped. Nothing was saved. ' + esc(P.short) + ' has attendance marked after the discharge date (' + later.join(', ') + '). Check the date, or ask Mendy.</span>'); return; }
+      if (later.length) { stop('<span style="color:#b91c1c">Stopped. Nothing was saved. ' + esc(P.short) + ' has attendance marked after the discharge date (' + later.join(', ') + '). Check the date. If they weren\'t here that day, open Attendance, pick that day and click Not here next to their name, then try Discharge again. Or ask Mendy.</span>'); return; }
       lg.textContent = 'Checking notes after ' + mdy(dd) + '...';
       var docs;
       try { docs = await docsAfter(P, dd); } catch (e) { stop('<span style="color:#b91c1c">Stopped. Nothing was saved. ' + esc(e.message) + ' Try again, or tell Mendy.</span>'); return; }
@@ -4192,6 +4196,13 @@ var TODAY = (function () {
 // Undo takes the census mark and the attendance row away (DELETE /attendance/unmarkattended/<census id>, the route the
 // Attendance page's hidden "-" button uses). Undo is refused once the day is billed ("Charged") or once Connie has
 // marked the person Present in group.
+// Not here (0.8.0): for a day someone was marked Present by mistake (checked in AND marked Present in Connie's group,
+// so Undo is refused). It does what Mendy did by hand for a patient on 28 Dec 2026, in the connector's proven order:
+//   1. marks that day's group note Entered in Error (POST /eielog/markeie, the note screen's Mark as Error), then reads
+//      the note back. LightningStep then sets the session mark back to none;
+//   2. takes the day off the census and retires the attendance row (DELETE /attendance/unmarkattended/<census id>).
+// Retiring the note alone never takes the attendance away (verified 7 Dec 2026), which is why both steps run.
+// Only when the day isn't billed and the note isn't signed. Anything else goes to Connie or Mendy.
 var ATT = (function () {
   var $id = function (id) { return document.getElementById(id); };
   var esc = function (s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); };
@@ -4219,6 +4230,17 @@ var ATT = (function () {
     var r = await send('POST', url, body, 'read');
     if (!r.ok || !r.json) throw new Error('LightningStep didn\'t answer ' + url + ' (' + (r.status || 'no answer') + ').');
     return r.json;
+  }
+  // 0.8.0: a group note's page, read only (the same reader as Morning check): signed? already in error? which day and client?
+  async function readNote(id) {
+    var r = await chotFetch('/groupnote/' + id + '/edit', { credentials: 'same-origin', headers: { 'X-Requested-With': 'XMLHttpRequest' } });
+    var h = await r.text();
+    if (/name=["']password["']/i.test(h) && /\/(auth\/)?login/i.test(String(r.url || '') + h.slice(0, 4000))) throw new Error('LightningStep signed you out. Sign in, then click Check again.');
+    if (!r.ok) throw new Error('LightningStep answered ' + r.status + ' on the group note.');
+    var d = new DOMParser().parseFromString(h, 'text/html'), f = d.getElementById('frmgroup');
+    if (!f) throw new Error('LightningStep didn\'t show the group note.');
+    var g = function (n) { var el = f.querySelector('[name="' + n + '"]'); return el ? el.value || '' : ''; };
+    return { signed: !d.getElementById('dss'), eie: !d.getElementById('iseie'), gsid: Number(g('groupsession_id')) || 0, clientId: Number(g('client_id')) || 0, inquiryId: Number(g('inquiry_id')) || 0 };
   }
 
   async function load(date) {
@@ -4270,6 +4292,8 @@ var ATT = (function () {
     else if (r.attended) {
       status = '<b style="color:#15803d">Checked in</b>' + (r.charged ? ' <span style="background:#fee2e2;color:#991b1b;border-radius:4px;padding:1px 6px;font-size:12px">Billed</span>' : '');
       if (!r.charged && r.mark !== 1) action = '<button type="button" data-undo="' + r.censusId + '" data-p="' + p + '" style="padding:5px 12px;border-radius:6px;border:1px solid #b91c1c;background:#fff;color:#b91c1c;cursor:pointer">Undo</button>';
+      // 0.8.0: marked Present in group by mistake (Undo is refused then). Not here clears the note and the day.
+      else if (!r.charged && r.mark === 1 && r.noteId) action = '<button type="button" data-nothere="' + r.censusId + '" data-p="' + p + '" style="padding:5px 12px;border-radius:6px;border:1px solid #b91c1c;background:#fff;color:#b91c1c;cursor:pointer">' + (state.date === todayCT() ? 'Not here today' : 'Not here') + '</button>';
     } else if (r.mark === 2 || r.mark === 3) {
       status = '<span style="color:#b45309">Marked absent in group</span>';
     } else {
@@ -4294,6 +4318,7 @@ var ATT = (function () {
     var mg = $id('chot-att-msg'); if (mg && mg.scrollIntoView) mg.scrollIntoView({ block: 'nearest' });
     [].forEach.call(body.querySelectorAll('button[data-in]'), function (x) { x.onclick = function () { act('in', x.getAttribute('data-p'), Number(x.getAttribute('data-in'))); }; });
     [].forEach.call(body.querySelectorAll('button[data-undo]'), function (x) { x.onclick = function () { act('undo', x.getAttribute('data-p'), Number(x.getAttribute('data-undo'))); }; });
+    [].forEach.call(body.querySelectorAll('button[data-nothere]'), function (x) { x.onclick = function () { act('nothere', x.getAttribute('data-p'), Number(x.getAttribute('data-nothere'))); }; });
   }
   async function refresh(msg) {
     var body = $id('chot-att-body'); if (!body) return;
@@ -4337,6 +4362,8 @@ var ATT = (function () {
         var now = find(p, censusId);
         state.msg = now && now.attended ? '<b style="color:#15803d">' + esc(r.short) + ' is checked in.</b>' + extra : '<span style="color:#b91c1c">' + esc(r.short) + ' doesn\'t show as checked in yet. Click Check again in a moment, then tell Mendy if it still doesn\'t.</span>';
         draw();
+      } else if (kind === 'nothere') {
+        await notHere(p, censusId, r);
       } else {
         if (!r.attended) { state.msg = esc(r.short) + ' isn\'t checked in anymore (someone else changed it a moment ago). Nothing was changed.'; draw(); return; }
         if (r.charged) { state.msg = esc(r.short) + '\'s day is already billed. Tell Malky and Mendy instead of undoing it.'; draw(); return; }
@@ -4356,6 +4383,39 @@ var ATT = (function () {
     } finally { state.running = false; }
   }
 
+  // 0.8.0: Not here. r is the row as LightningStep shows it right now (act() read it again just before).
+  async function notHere(p, censusId, r) {
+    var day = usDate(state.date);
+    if (!r.attended) { state.msg = esc(r.short) + ' isn\'t marked here on ' + esc(day) + ' anymore (someone changed it a moment ago). Nothing was changed.'; draw(); return; }
+    if (r.charged) { state.msg = esc(r.short) + '\'s day on ' + esc(day) + ' is already billed. Nothing was changed. Tell Malky and Mendy.'; draw(); return; }
+    if (r.mark !== 1) { state.msg = esc(r.short) + ' isn\'t marked Present in group anymore. Nothing was changed. Click Check again.'; draw(); return; }
+    if (r.dupName) { state.msg = '<span style="color:#b91c1c">Two people share the name ' + esc(r.short) + ' on that day\'s list. Nothing was changed. Tell Mendy.</span>'; draw(); return; }
+    if (!r.noteId || !r.clientId) { state.msg = '<span style="color:#b91c1c">The group note for ' + esc(r.short) + ' couldn\'t be found. Nothing was changed. Tell Mendy.</span>'; draw(); return; }
+    var s = (state.sessions[p] || [])[0];
+    if ((state.sessions[p] || []).length !== 1) { state.msg = '<span style="color:#b91c1c">There\'s more than one ' + p + ' group on ' + esc(day) + '. Nothing was changed. Tell Mendy.</span>'; draw(); return; }
+    var n = await readNote(r.noteId);
+    // The note must be this person's, in this day's group, live and not signed. A signed note is Connie's to unlock.
+    if (n.eie) { state.msg = 'The group note for ' + esc(r.short) + ' is already marked Entered in Error. Nothing was changed. Click Check again, then tell Mendy if the day still shows.'; draw(); return; }
+    if (n.signed) { state.msg = '<span style="color:#b45309">Connie already signed ' + esc(r.short) + '\'s group note for ' + esc(day) + '. Nothing was changed. Ask Connie: she unlocks the note and marks them Absent.</span>'; draw(); return; }
+    // The client and inquiry come from the note page itself: on an earlier day the list has no inquiry ids (seen live
+    // 28 Dec 2026, Demo P. on 12/27), and the note page always has both.
+    if (n.clientId !== r.clientId || !n.inquiryId || n.gsid !== s.id) { state.msg = '<span style="color:#b91c1c">The group note doesn\'t match ' + esc(r.short) + ' on ' + esc(day) + '. Nothing was changed. Tell Mendy.</span>'; draw(); return; }
+    if (!confirm(r.short + ' was NOT here on ' + day + '?\n\nThis marks their ' + p + ' group note for that day Entered in Error and takes the day off the census and the attendance. Use it only when they weren\'t here.')) { state.msg = 'Nothing was changed.'; draw(); return; }
+    var reason = 'Not here ' + day + '. Marked Present by mistake. Cleared with ' + TOOL + '.';
+    var e = await send('POST', '/eielog/markeie', { inquiry_id: n.inquiryId, client_id: n.clientId, modelname: 'groupnote', docname: 'Group Note', eiereason: reason, doc_id: r.noteId, tablename: 'groupnotes' }, 'Not here: note Entered in Error');
+    if (e.practice) { await refresh('Practice mode: nothing was changed.'); return; }
+    var n2 = null; try { n2 = await readNote(r.noteId); } catch (x) {}
+    if (!n2) { await refresh('<span style="color:#b91c1c">Couldn\'t confirm the group note for ' + esc(r.short) + ' was marked Entered in Error. The day was left alone. Click Check again, then tell Mendy.</span>'); return; }
+    if (!n2.eie) { await refresh('<span style="color:#b91c1c">LightningStep didn\'t mark the group note for ' + esc(r.short) + ' Entered in Error' + (e.status && !e.ok ? ' (' + e.status + ')' : '') + ' (it may already be on a charge). Nothing else was changed. Ask Connie or Mendy.</span>'); return; }
+    var u = await send('DELETE', '/attendance/unmarkattended/' + r.censusId, null, 'Not here: take the day off');
+    try { await reload(); }
+    catch (x) { state.msg = '<span style="color:#b45309">The group note for ' + esc(r.short) + ' is Entered in Error and the day was sent to come off, but the list couldn\'t be read again. Click Check again to see the day. Tell Mendy if it still shows.</span>'; draw(); return; }
+    var after = find(p, censusId);
+    if (after && !after.attended) state.msg = '<b style="color:#15803d">Done. ' + esc(r.short) + ' isn\'t marked here on ' + esc(day) + ' anymore.</b> The group note is Entered in Error and the day is off the census. A discharge can go through now.';
+    else state.msg = '<span style="color:#b91c1c">The group note for ' + esc(r.short) + ' is Entered in Error, but the day still shows as here' + (u && u.status ? ' (' + u.status + ')' : '') + '. Tell Mendy.</span>';
+    draw();
+  }
+
   function open() {
     var old = $id('chot-att');
     if (old) { if (!state.running) old.remove(); return; }
@@ -4365,12 +4425,13 @@ var ATT = (function () {
     b.innerHTML = '<div style="display:flex;justify-content:space-between;align-items:center"><b style="font-size:18px">Attendance (check in)</b><span><button type="button" id="chot-att-again" style="border:1px solid #ccc;background:#fff;border-radius:6px;padding:4px 10px;cursor:pointer;margin-right:6px">Check again</button><button type="button" id="chot-att-x" style="font-size:22px;border:0;background:none;cursor:pointer" title="Close">&times;</button></span></div>' +
       '<div style="margin-top:6px">Day: <input type="date" id="chot-att-date" max="' + state.date + '" value="' + state.date + '" style="font-size:15px;padding:3px 6px"></div>' +
       '<div id="chot-att-body"></div>' +
-      '<div style="margin-top:12px;color:#555;font-size:13px">Check in is for today. Earlier days show what was marked, and a check-in can be undone. Check in marks the patient\'s PHP or IOP day attended in LightningStep (the census and the attendance the biller sees) and puts them on the group list if they\'re missing. It doesn\'t mark the group or write a note: Connie marks Present in her group and writes the note.</div>';
+      '<div style="margin-top:12px;color:#555;font-size:13px">Check in is for today. Earlier days show what was marked, and a check-in can be undone. Not here is for someone marked Present in group who wasn\'t here: it clears that day (only before Connie signs the note and before it\'s billed). Check in marks the patient\'s PHP or IOP day attended in LightningStep (the census and the attendance the biller sees) and puts them on the group list if they\'re missing. It doesn\'t mark the group or write a note: Connie marks Present in her group and writes the note.</div>';
     document.body.appendChild(b);
     $id('chot-att-x').onclick = function () { if (state.running) { alert('Still working. Please wait until it finishes.'); return; } b.remove(); };
     $id('chot-att-again').onclick = function () { if (!state.running) refresh(''); };
     $id('chot-att-date').onchange = function () {
       var v = this.value;
+      if (state.running) { this.value = state.date; return; } // 0.8.0 (review): never switch days in the middle of a save
       if (!/^\d{4}-\d{2}-\d{2}$/.test(v) || v > todayCT()) { this.value = state.date; return; }
       state.date = v; refresh('');
     };

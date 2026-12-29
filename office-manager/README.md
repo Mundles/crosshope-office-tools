@@ -18,6 +18,7 @@ office-manager/
   tests/mock_morning.py           Playwright practice test of Morning check against a fake LightningStep
   tests/mock_morning_stale.py     Morning check: a list that went stale (Christy changed the mark or reason) writes nothing
   tests/mock_discharge.py         Playwright practice test of Discharge a patient and the kept typing (0.5.0)
+  tests/mock_nothere.py           Playwright practice test of Attendance's Not here (0.8.0)
   tests/mock_dblclick.py          Playwright practice test of the double-click guard (0.5.2)
   docs/CHANGES.md                 what changed in each version
 ```
@@ -41,7 +42,7 @@ office-manager/
 | `src/shared/morning-check-rules.js` | Morning check's rules: the absence line and its reason, the last weekday, what each person needs (tested) |
 | `src/tools/new-patient.js` | **New patient**: inquiry (with How did you hear and the referral source), insurance, admission, allergies, emergency contact |
 | `src/tools/todays-list.js` | **Today's list** (read only): admitted PHP, IOP and OP patients who still need insurance verified, an emergency contact or consents |
-| `src/tools/attendance.js` | **Attendance**: front-desk check-in for PHP and IOP (and Undo) |
+| `src/tools/attendance.js` | **Attendance**: front-desk check-in for PHP and IOP (and Undo); **Not here** (0.8.0) clears a day marked Present in group by mistake |
 | `src/tools/morning-check.js` | **Morning check**: the last weekday's PHP and IOP list; pick an absence reason, mark someone nobody marked as absent |
 | `src/tools/chart-check.js` | **Chart check** (read only): what one chart still needs |
 | `src/tools/insurance.js` | **Insurance**: a changed insurance, from the newest VOB |
@@ -57,7 +58,7 @@ office-manager/
 |---|---|---|
 | New patient | census, open inquiries (duplicate check), referral source search `/cm/searchcmperson` | `/ice/create` (inquiry, How did you hear, referral source), `/payor/create/<inq>/<ep>`, `/admission/create/<inq>`, allergies on the chart, `/contact/create/<inq>` |
 | Today's list | census, each chart's insurance table and emergency box, admissions list, consent list (every episode) | nothing |
-| Attendance | `/attendance/enrolleddatatable` and `/attendance/attendeddatatable` (the Attendance page's lists), `/groupsession/listsupervisor` (the day's groups), `/groupsession/<id>/edit` (who is on the group list, Connie's marks), today's census | `POST /attendance/markattended` (Check in), `DELETE /attendance/unmarkattended/<census id>` (Undo), `POST /groupsession/enrollclient` (adds a missing patient to the group list) |
+| Attendance | `/attendance/enrolleddatatable` and `/attendance/attendeddatatable` (the Attendance page's lists), `/groupsession/listsupervisor` (the day's groups), `/groupsession/<id>/edit` (who is on the group list, Connie's marks), today's census | `POST /attendance/markattended` (Check in), `DELETE /attendance/unmarkattended/<census id>` (Undo, and Not here after the note), `POST /groupsession/enrollclient` (adds a missing patient to the group list), `POST /eielog/markeie` (Not here: the group note Entered in Error, after reading `/groupnote/<id>/edit`) |
 | Morning check | Reads: the Attendance page's lists (the day and the two program days before), `/groupsession/listsupervisor`, `/groupsession/<id>/edit`, each group note's page `/groupnote/<id>/edit`, `/dbadmission/findDischarges`, `/home/census`, `/admission/getadmissionsdatatable`. Saves: the absence note (the note's own form: `data` and `participation` N/A), `/groupsession/enrollclient`, `/groupsession/markattendii` (2 or 3 only) |
 | Chart check | the same, plus allergies, diagnosis, appointments | nothing |
 | Insurance | census, the chart's insurance table | `/payor/create/<inq>/<ep>`, the old insurance's `/payor/<id>/edit` |

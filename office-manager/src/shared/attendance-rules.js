@@ -81,12 +81,16 @@
     enrolled.concat(attended).forEach(function (c) {
       if (program && c.program !== program) return;
       var k = attNameKey(c.name);
-      if (byKey[k]) return; // the same person can't be both: the first answer wins
+      if (byKey[k]) { byKey[k].dupName = true; return; } // the same person can't be both: the first answer wins. 0.8.0: two census rows with one name key are marked, so nothing acts on the wrong one
       var r = { key: k, name: c.name, short: attShort(c.name), program: c.program, censusId: c.censusId, serviceId: c.serviceId || 0, attended: c.attended, charged: c.charged, hours: c.hours || '', clientId: 0, inquiryId: 0, mark: 0, noteId: 0, enrolled: false };
       byKey[k] = r; rows.push(r);
     });
+    var rosterSeen = {};
     (roster || []).forEach(function (p) {
       var k = attNameKey(p.name), r = byKey[k];
+      // 0.8.0 (review): two people on the group list with one name key would overwrite each other's note id.
+      if (rosterSeen[k]) { if (r) r.dupName = true; return; }
+      rosterSeen[k] = 1;
       if (!r) { r = { key: k, name: p.name, short: attShort(p.name), program: program || '', censusId: 0, serviceId: 0, attended: false, charged: false, hours: '', notOnCensus: true }; byKey[k] = r; rows.push(r); }
       r.clientId = p.clientId; r.inquiryId = p.inquiryId; r.mark = p.mark; r.noteId = p.noteId; r.enrolled = true;
     });

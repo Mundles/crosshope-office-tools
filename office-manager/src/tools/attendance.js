@@ -203,17 +203,19 @@ var ATT = (function () {
     if (!r.attended) { state.msg = esc(r.short) + ' isn\'t marked here on ' + esc(day) + ' anymore (someone changed it a moment ago). Nothing was changed.'; draw(); return; }
     if (r.charged) { state.msg = esc(r.short) + '\'s day on ' + esc(day) + ' is already billed. Nothing was changed. Tell Malky and Mendy.'; draw(); return; }
     if (r.mark !== 1) { state.msg = esc(r.short) + ' isn\'t marked Present in group anymore. Nothing was changed. Click Check again.'; draw(); return; }
-    if (!r.noteId || !r.clientId || !r.inquiryId) { state.msg = '<span style="color:#b91c1c">The group note for ' + esc(r.short) + ' couldn\'t be found. Nothing was changed. Tell Mendy.</span>'; draw(); return; }
+    if (!r.noteId || !r.clientId) { state.msg = '<span style="color:#b91c1c">The group note for ' + esc(r.short) + ' couldn\'t be found. Nothing was changed. Tell Mendy.</span>'; draw(); return; }
     var s = (state.sessions[p] || [])[0];
     if ((state.sessions[p] || []).length !== 1) { state.msg = '<span style="color:#b91c1c">There\'s more than one ' + p + ' group on ' + esc(day) + '. Nothing was changed. Tell Mendy.</span>'; draw(); return; }
     var n = await readNote(r.noteId);
     // The note must be this person's, in this day's group, live and not signed. A signed note is Connie's to unlock.
     if (n.eie) { state.msg = 'The group note for ' + esc(r.short) + ' is already marked Entered in Error. Nothing was changed. Click Check again, then tell Mendy if the day still shows.'; draw(); return; }
     if (n.signed) { state.msg = '<span style="color:#b45309">Connie already signed ' + esc(r.short) + '\'s group note for ' + esc(day) + '. Nothing was changed. Ask Connie: she unlocks the note and marks them Absent.</span>'; draw(); return; }
-    if (n.clientId !== r.clientId || (n.gsid && n.gsid !== s.id)) { state.msg = '<span style="color:#b91c1c">The group note doesn\'t match ' + esc(r.short) + ' on ' + esc(day) + '. Nothing was changed. Tell Mendy.</span>'; draw(); return; }
+    // The client and inquiry come from the note page itself: on an earlier day the list has no inquiry ids (seen live
+    // 28 Dec 2026, Demo P. on 12/27), and the note page always has both.
+    if (n.clientId !== r.clientId || !n.inquiryId || n.gsid !== s.id) { state.msg = '<span style="color:#b91c1c">The group note doesn\'t match ' + esc(r.short) + ' on ' + esc(day) + '. Nothing was changed. Tell Mendy.</span>'; draw(); return; }
     if (!confirm(r.short + ' was NOT here on ' + day + '?\n\nThis marks their ' + p + ' group note for that day Entered in Error and takes the day off the census and the attendance. Use it only when they weren\'t here.')) { state.msg = 'Nothing was changed.'; draw(); return; }
     var reason = 'Not here ' + day + '. Marked Present by mistake. Cleared with ' + TOOL + '.';
-    var e = await send('POST', '/eielog/markeie', { inquiry_id: r.inquiryId, client_id: r.clientId, modelname: 'groupnote', docname: 'Group Note', eiereason: reason, doc_id: r.noteId, tablename: 'groupnotes' }, 'Not here: note Entered in Error');
+    var e = await send('POST', '/eielog/markeie', { inquiry_id: n.inquiryId, client_id: n.clientId, modelname: 'groupnote', docname: 'Group Note', eiereason: reason, doc_id: r.noteId, tablename: 'groupnotes' }, 'Not here: note Entered in Error');
     if (e.practice) { await refresh('Practice mode: nothing was changed.'); return; }
     var n2 = null; try { n2 = await readNote(r.noteId); } catch (x) {}
     if (!n2 || !n2.eie) { await refresh('<span style="color:#b91c1c">LightningStep didn\'t mark the group note for ' + esc(r.short) + ' Entered in Error' + (e.status && !e.ok ? ' (' + e.status + ')' : '') + '. Nothing else was changed. Ask Connie or Mendy.</span>'); return; }

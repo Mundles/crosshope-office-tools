@@ -30,7 +30,7 @@ def roster_html():
     for _, c, n, note in P:
         live = S['marks'][c] and note not in S['eie']
         out += '<tr id="mainrow%d"><script>var at = "%d"; var cid = "%d";</script><a href="/client/index/%d?section=notes">%s</a>' % (c, S['marks'][c] if live else 0, c, c, n)
-        out += '<input type="radio" data-client_id="%d" data-inquiry_id="%d">' % (c, 100 + c)
+        # No inquiry id on the session page or the census here: Not here must take it from the note page (live, 28 Dec 2026).
         if live: out += '<input type="hidden" id="note_id%d" name="note_id" value="%d">' % (c, note)
         out += '</tr>'
     return '<html><body>' + out + '</body></html>'
@@ -58,7 +58,7 @@ def handle(route, req):
     m = re.match(r'^/groupnote/(\d+)/edit$', path)
     if m: return H(note_html(int(m.group(1))))
     if path == '/home/census':
-        return J({'data': [{'client_id': c, 'inquiry_id': 100 + c, 'lnamefname': n, 'location': 'Cross Hope'} for _, c, n, _ in P]})
+        return J({'data': [{'client_id': c, 'lnamefname': n, 'location': 'Cross Hope'} for _, c, n, _ in P]})
     if path == '/eielog/markeie':
         S['eie_body'] = prm
         note = int(prm.get('doc_id', 0))

@@ -203,6 +203,7 @@ var ATT = (function () {
     if (!r.attended) { state.msg = esc(r.short) + ' isn\'t marked here on ' + esc(day) + ' anymore (someone changed it a moment ago). Nothing was changed.'; draw(); return; }
     if (r.charged) { state.msg = esc(r.short) + '\'s day on ' + esc(day) + ' is already billed. Nothing was changed. Tell Malky and Mendy.'; draw(); return; }
     if (r.mark !== 1) { state.msg = esc(r.short) + ' isn\'t marked Present in group anymore. Nothing was changed. Click Check again.'; draw(); return; }
+    if (r.dupName) { state.msg = '<span style="color:#b91c1c">Two people share the name ' + esc(r.short) + ' on that day\'s list. Nothing was changed. Tell Mendy.</span>'; draw(); return; }
     if (!r.noteId || !r.clientId) { state.msg = '<span style="color:#b91c1c">The group note for ' + esc(r.short) + ' couldn\'t be found. Nothing was changed. Tell Mendy.</span>'; draw(); return; }
     var s = (state.sessions[p] || [])[0];
     if ((state.sessions[p] || []).length !== 1) { state.msg = '<span style="color:#b91c1c">There\'s more than one ' + p + ' group on ' + esc(day) + '. Nothing was changed. Tell Mendy.</span>'; draw(); return; }
@@ -218,9 +219,11 @@ var ATT = (function () {
     var e = await send('POST', '/eielog/markeie', { inquiry_id: n.inquiryId, client_id: n.clientId, modelname: 'groupnote', docname: 'Group Note', eiereason: reason, doc_id: r.noteId, tablename: 'groupnotes' }, 'Not here: note Entered in Error');
     if (e.practice) { await refresh('Practice mode: nothing was changed.'); return; }
     var n2 = null; try { n2 = await readNote(r.noteId); } catch (x) {}
-    if (!n2 || !n2.eie) { await refresh('<span style="color:#b91c1c">LightningStep didn\'t mark the group note for ' + esc(r.short) + ' Entered in Error' + (e.status && !e.ok ? ' (' + e.status + ')' : '') + '. Nothing else was changed. Ask Connie or Mendy.</span>'); return; }
+    if (!n2) { await refresh('<span style="color:#b91c1c">Couldn\'t confirm the group note for ' + esc(r.short) + ' was marked Entered in Error. The day was left alone. Click Check again, then tell Mendy.</span>'); return; }
+    if (!n2.eie) { await refresh('<span style="color:#b91c1c">LightningStep didn\'t mark the group note for ' + esc(r.short) + ' Entered in Error' + (e.status && !e.ok ? ' (' + e.status + ')' : '') + ' (it may already be on a charge). Nothing else was changed. Ask Connie or Mendy.</span>'); return; }
     var u = await send('DELETE', '/attendance/unmarkattended/' + r.censusId, null, 'Not here: take the day off');
-    await reload();
+    try { await reload(); }
+    catch (x) { state.msg = '<span style="color:#b45309">The group note for ' + esc(r.short) + ' is Entered in Error and the day was sent to come off, but the list couldn\'t be read again. Click Check again to see the day. Tell Mendy if it still shows.</span>'; draw(); return; }
     var after = find(p, censusId);
     if (after && !after.attended) state.msg = '<b style="color:#15803d">Done. ' + esc(r.short) + ' isn\'t marked here on ' + esc(day) + ' anymore.</b> The group note is Entered in Error and the day is off the census. A discharge can go through now.';
     else state.msg = '<span style="color:#b91c1c">The group note for ' + esc(r.short) + ' is Entered in Error, but the day still shows as here' + (u && u.status ? ' (' + u.status + ')' : '') + '. Tell Mendy.</span>';
@@ -242,6 +245,7 @@ var ATT = (function () {
     $id('chot-att-again').onclick = function () { if (!state.running) refresh(''); };
     $id('chot-att-date').onchange = function () {
       var v = this.value;
+      if (state.running) { this.value = state.date; return; } // 0.8.0 (review): never switch days in the middle of a save
       if (!/^\d{4}-\d{2}-\d{2}$/.test(v) || v > todayCT()) { this.value = state.date; return; }
       state.date = v; refresh('');
     };

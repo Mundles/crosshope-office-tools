@@ -17,7 +17,8 @@ TODAY = datetime.now(ZoneInfo('America/Chicago')).strftime('%Y-%m-%d')
 SID = 9201
 # census id, client id, name, note id. Everyone is checked in and marked Present in group.
 P = [(701, 21, 'Practice, Fay', 8021), (702, 22, 'Sample, Gus', 8022), (703, 23, 'Mockperson, Hal', 8023),
-     (704, 24, 'Testcase, Ivy', 8024), (705, 25, 'Example, Jon', 8025), (706, 26, 'Dummy, Kim', 8026)]
+     (704, 24, 'Testcase, Ivy', 8024), (705, 25, 'Example, Jon', 8025), (706, 26, 'Dummy, Kim', 8026),
+     (707, 27, 'Twin, Lee', 8027), (708, 28, 'Twin, Lee', 8028)]  # two people with one name: never act on either
 NOTE = {n: c for _, c, _, n in P}
 S = {'attended': {p[0] for p in P}, 'charged': set(), 'marks': {c: 1 for _, c, _, _ in P}, 'signed': set(), 'eie': set(),
      'refuse_eie': set(), 'calls': [], 'eie_body': None}
@@ -152,10 +153,19 @@ def run():
         if 'practice' not in R['kim_practice'][1].lower(): bad.append('Kim practice message: %r' % R['kim_practice'][1])
         pg.evaluate("localStorage.removeItem('chot-practice')")
 
+        # 8. Lee: two people share the name. Nothing sent.
+        again()
+        if btn(707):
+            n = len(S['calls']); click(707)
+            R['lee'] = (writes(n), msg())
+            if writes(n): bad.append('Lee (two people, one name) writes: %s' % writes(n))
+            if 'two people' not in R['lee'][1].lower(): bad.append('Lee message: %r' % R['lee'][1])
+        else: R['lee'] = 'no button'
         # 7. Kim's day changed by someone else after the box opened (Connie marked Absent: no longer attended, mark 2).
         again(); S['attended'].discard(706); S['marks'][26] = 2; n = len(S['calls']); click(706)
         R['kim_changed'] = (writes(n), msg())
         if writes(n): bad.append('Kim (changed) writes: %s' % writes(n))
+        if 'anymore' not in R['kim_changed'][1].lower(): bad.append('Kim changed message: %r' % R['kim_changed'][1])
 
         if errs: bad.append('page errors %s' % errs)
         b.close()

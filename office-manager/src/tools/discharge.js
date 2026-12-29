@@ -360,7 +360,7 @@ var DCH = (function () {
         if (!a || !Array.isArray(a.data)) { stop('<span style="color:#b91c1c">Stopped. Nothing was saved. The attendance for ' + mdy(iso) + ' couldn\'t be read. Try again, or tell Mendy.</span>'); return; }
         if (a.data.some(same)) later.push(mdy(iso));
       }
-      if (later.length) { stop('<span style="color:#b91c1c">Stopped. Nothing was saved. ' + esc(P.short) + ' has attendance marked after the discharge date (' + later.join(', ') + '). Check the date, or ask Mendy.</span>'); return; }
+      if (later.length) { stop('<span style="color:#b91c1c">Stopped. Nothing was saved. ' + esc(P.short) + ' has attendance marked after the discharge date (' + later.join(', ') + '). Check the date. If they weren\'t here that day, open Attendance, pick that day and click Not here next to their name, then try Discharge again. Or ask Mendy.</span>'); return; }
       lg.textContent = 'Checking notes after ' + mdy(dd) + '...';
       var docs;
       try { docs = await docsAfter(P, dd); } catch (e) { stop('<span style="color:#b91c1c">Stopped. Nothing was saved. ' + esc(e.message) + ' Try again, or tell Mendy.</span>'); return; }

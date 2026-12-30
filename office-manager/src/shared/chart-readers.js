@@ -121,7 +121,10 @@
   // The value of the option marked "selected" in a select found by tagById ('' when none is marked or it is blank).
   function selectedValue(html, sel) {
     var inner = innerOf(html, 'select', sel.end) || '', re = new RegExp('<option' + TAG_REST, 'gi'), m, a;
-    while ((m = re.exec(inner))) { a = tagAttrs(m[0]); if ('selected' in a) return String(a.value || '').trim(); }
+    while ((m = re.exec(inner))) {
+      a = tagAttrs(m[0]);
+      if ('selected' in a) return a.value != null ? String(a.value).trim() : htmlText(inner.slice(m.index + m[0].length).replace(/<\/?option\b[\s\S]*$/i, ''));
+    }
     return '';
   }
 
@@ -133,13 +136,13 @@
   function parseDemographicAddress(src) {
     var html = pageHtml(src), a = tagById(html, 'input', 'address');
     if (!a) return { unknown: true };
-    var c = tagById(html, 'input', 'city'), z = tagById(html, 'input', 'zip'), st = tagById(html, 'select', 'usstate'), act = tagById(html, 'input', 'isactive', 'checkbox');
+    var c = tagById(html, 'input', 'city'), z = tagById(html, 'input', 'zip'), st = tagById(html, 'select', 'usstate'), act = tagById(html, 'input', 'isactive', 'checkbox'), actHid = act ? null : tagById(html, 'input', 'isactive', 'hidden');
     var has = function (t) { return !!t && /\S/.test(t.attrs.value || ''); }, missing = [];
     if (!has(a)) missing.push('street');
     if (!has(c)) missing.push('city');
     if (!st || selectedValue(html, st) === '') missing.push('state');
     if (!has(z)) missing.push('ZIP');
-    return { active: !!act && 'checked' in act.attrs, filled: !missing.length, missing: missing };
+    return { active: act ? 'checked' in act.attrs : !!actHid && String(actHid.attrs.value || '').trim() === '1', filled: !missing.length, missing: missing };
   }
 
   // The emergency contact box on the same chart page: the element with class ls-emergency-container.

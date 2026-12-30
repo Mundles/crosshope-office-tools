@@ -478,3 +478,8 @@ test('evaluateChart: blank chart and subscriber address are missing; left out me
   const old = T.evaluateChart(Object.assign({}, base, { payers: { count: 1, list: [{ name: 'Medicaid Arkansas', primary: true, verified: true, hasMemberId: true }] } }));
   assert.ok(!old.some(i => i.id === 'address' || i.id === 'subscriber-address'));
 });
+
+test('0.9.0 review fixes: hidden Active box and a state option with no value', () => {
+  const page = '<input id="address" value="1 A St"><input id="city" value="X"><select id="usstate"><option></option><option selected>AR</option></select><input id="zip" value="71601"><input type="hidden" id="isactive" value="1">';
+  assert.deepStrictEqual(T.parseDemographicAddress(page), { active: true, filled: true, missing: [] });
+});

@@ -69,7 +69,7 @@
 
     // 4a and 4b (0.9.0). Addresses a claim needs. A claim copies the client address from the chart's demographics
     // and the subscriber address from the primary insurance. Either blank and every claim stops with "Client
-    // Address ... is missing!" or "Primary Subscriber Address ... is missing!" (Michael H., 30 Dec 2026).
+    // Address ... is missing!" or "Primary Subscriber Address ... is missing!" (seen 30 Dec 2026).
     // Only checked when the caller read them (Today's list doesn't), so other callers see no change.
     var demoUrl = inq ? '/inquiry/show/' + inq + '?section=demographics' : chart('');
     if (Object.prototype.hasOwnProperty.call(data, 'address')) {

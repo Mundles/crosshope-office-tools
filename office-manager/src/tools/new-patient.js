@@ -223,8 +223,8 @@ var NP = (function () {
       row('Phone', inp('chot-npf-phone', (v.phone || pre.phone || '').replace(/[^\d]/g, ''), '160px')) +
       row('Street', inp('chot-npf-street', v.street || '') +
         '<div style="margin-top:4px;font-size:12px;color:#555"><button type="button" id="chot-npf-unity" style="padding:3px 10px;border-radius:6px;border:1px solid #0f766e;background:#fff;color:#0f766e;font-weight:600;cursor:pointer">Unity Living</button> ' +
-        (v.street ? '' : '<b style="color:#b45309">No address on the VOB.</b> ') + 'Claims can\'t go out without an address. No home and moving into Unity Living? Click Unity Living. Otherwise ask the patient.' +
-        (/yes|male|female/i.test(String(pre.housing || '')) && !v.street ? ' The prescreen says Unity Living housing.' : '') + '</div>') +
+        (v.street ? '' : '<b id="chot-npf-noaddr" style="color:#b45309">' + (v.address ? 'Couldn\'t read the VOB address. Type it in: ' + esc(v.address) + '.' : 'No address on the VOB.') + '</b> ') + 'Claims can\'t go out without an address. No home and moving into Unity Living? Click Unity Living. Otherwise ask the patient.' +
+        (/\b(yes|male|female)\b/i.test(String(pre.housing || '')) && !v.street ? ' The prescreen says Unity Living housing.' : '') + '</div>') +
       row('City, state, ZIP', inp('chot-npf-city', v.city || '', '45%') + ' ' + inp('chot-npf-state', v.state || 'AR', '60px') + ' ' + inp('chot-npf-zip', v.zip || '', '90px')) +
       row('Insurance', insRow) +
       row(c.id === '43' ? 'Medicaid ID' : 'Member ID', inp('chot-npf-member', c.id === '43' ? (v.medicaidId || v.memberId) : (v.memberId || v.medicaidId), '220px')) +
@@ -260,10 +260,11 @@ var NP = (function () {
     };
     if ($id('chot-npf-prog') && !op) { $id('chot-npf-prog').addEventListener('change', progWarn); }
     wireReferral();
-    // 0.9.0: Unity Living fills the house address (Mendy, 30 Dec 2026: same address as Stephen R. on 9 Dec).
+    // 0.9.0: Unity Living fills the house address (Mendy, 30 Dec 2026).
     var uni = $id('chot-npf-unity');
     if (uni) uni.addEventListener('click', function () {
       var set = function (id, val) { var el = $id(id); if (el) { el.value = val; el.dispatchEvent(new Event('input', { bubbles: true })); } };
+      var na = $id('chot-npf-noaddr'); if (na) na.style.display = 'none';
       set('chot-npf-street', UNITY_ADDR.street); set('chot-npf-city', UNITY_ADDR.city); set('chot-npf-state', UNITY_ADDR.state); set('chot-npf-zip', UNITY_ADDR.zip);
     });
     // 0.5.0: her changes on this screen are kept. They come back here only for the same VOB paste: a different
@@ -517,6 +518,7 @@ var NP = (function () {
     var miss = [];
     // 0.9.0: the address too. A chart saved without one fails every claim ("Client Address ... is missing!").
     ['first', 'last', 'dob', 'gender', 'street', 'city', 'state', 'zip', 'member', 'eff', 'adate', 'atime'].forEach(function (k) { if (!f[k]) miss.push(k); });
+    f.zip = f.zip.replace(/^(\d{5})-?\d{4}$/, '$1'); // ZIP+4: keep the first 5
     if (f.zip && !/^\d{5}$/.test(f.zip)) miss.push('zip5');
     if (f.state && !/^[A-Z]{2}$/.test(f.state)) miss.push('state2');
     var plain = { first: 'first name', last: 'last name', dob: 'date of birth', gender: 'gender', street: 'street (or click Unity Living)', city: 'city', state: 'state', zip: 'ZIP', zip5: 'a 5-digit ZIP', state2: 'a 2-letter state', member: 'member ID', eff: 'effective date', adate: 'admission date', atime: 'admission time' };

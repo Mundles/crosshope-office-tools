@@ -120,17 +120,24 @@ var CK = (function () {
   // most 4) and the one whose Active box is ticked is used. Gives { filled, missing } or { unknown: true }.
   // A claim copies the client address from here, so a blank one fails "Client Address ... is missing!".
   async function readAddress(ctx) {
+    if (!ctx.clientId) return undefined; // an inquiry with no chart yet: the line is left out, not "Couldn't check"
     var html = await chartPage(ctx);
     if (!html) return { unknown: true };
-    var ids = uniq((html.match(/\/demographic\/(\d+)\/edit/g) || []).map(function (x) { return x.match(/\d+/)[0]; })).slice(0, 4);
+    // Newest first (the highest id), at most 8.
+    var ids = uniq((html.match(/\/demographic\/(\d+)\/edit/g) || []).map(function (x) { return x.match(/\d+/)[0]; })).sort(function (a, b) { return b - a; }).slice(0, 8);
+    var read = [];
     for (var i = 0; i < ids.length; i++) {
       try {
         var res = await chotFetch('/demographic/' + ids[i] + '/edit', { credentials: 'same-origin' });
         if (!res.ok || String(res.url || '').indexOf('/demographic/' + ids[i]) < 0) continue;
         var d = parseDemographicAddress(await res.text());
-        if (!d.unknown && d.active) return { filled: d.filled, missing: d.missing };
+        if (d.unknown) continue;
+        if (d.active) return { filled: d.filled, missing: d.missing };
+        read.push(d);
       } catch (e) {}
     }
+    // Only one record and its Active box couldn't be read as ticked: it's the chart's only address, so use it.
+    if (ids.length === 1 && read.length === 1) return { filled: read[0].filled, missing: read[0].missing };
     return { unknown: true };
   }
 
@@ -220,7 +227,9 @@ var CK = (function () {
     var safe = function (fn) { return Promise.resolve().then(fn).catch(function () { return { unknown: true }; }); };
     var admission = await safe(function () { return readAdmission(ctx); });
     var rest = await Promise.all([readPayers, readContacts, readAllergies, readDiagnosis, readConsents, readAppointments, readAddress].map(function (fn) { return safe(function () { return fn(ctx, admission); }); }));
-    return { ids: { clientId: ctx.clientId, inquiryId: ctx.inquiryId }, admission: admission, payers: rest[0], contacts: rest[1], allergies: rest[2], diagnosis: rest[3], consents: rest[4], appointments: rest[5], address: rest[6] };
+    var out = { ids: { clientId: ctx.clientId, inquiryId: ctx.inquiryId }, admission: admission, payers: rest[0], contacts: rest[1], allergies: rest[2], diagnosis: rest[3], consents: rest[4], appointments: rest[5] };
+    if (rest[6] !== undefined) out.address = rest[6]; // left out (not checked) for an inquiry with no chart yet
+    return out;
   }
 
   // (c) the panel

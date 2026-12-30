@@ -603,7 +603,10 @@
   // The value of the option marked "selected" in a select found by tagById ('' when none is marked or it is blank).
   function selectedValue(html, sel) {
     var inner = innerOf(html, 'select', sel.end) || '', re = new RegExp('<option' + TAG_REST, 'gi'), m, a;
-    while ((m = re.exec(inner))) { a = tagAttrs(m[0]); if ('selected' in a) return String(a.value || '').trim(); }
+    while ((m = re.exec(inner))) {
+      a = tagAttrs(m[0]);
+      if ('selected' in a) return a.value != null ? String(a.value).trim() : htmlText(inner.slice(m.index + m[0].length).replace(/<\/?option\b[\s\S]*$/i, ''));
+    }
     return '';
   }
 
@@ -615,13 +618,13 @@
   function parseDemographicAddress(src) {
     var html = pageHtml(src), a = tagById(html, 'input', 'address');
     if (!a) return { unknown: true };
-    var c = tagById(html, 'input', 'city'), z = tagById(html, 'input', 'zip'), st = tagById(html, 'select', 'usstate'), act = tagById(html, 'input', 'isactive', 'checkbox');
+    var c = tagById(html, 'input', 'city'), z = tagById(html, 'input', 'zip'), st = tagById(html, 'select', 'usstate'), act = tagById(html, 'input', 'isactive', 'checkbox'), actHid = act ? null : tagById(html, 'input', 'isactive', 'hidden');
     var has = function (t) { return !!t && /\S/.test(t.attrs.value || ''); }, missing = [];
     if (!has(a)) missing.push('street');
     if (!has(c)) missing.push('city');
     if (!st || selectedValue(html, st) === '') missing.push('state');
     if (!has(z)) missing.push('ZIP');
-    return { active: !!act && 'checked' in act.attrs, filled: !missing.length, missing: missing };
+    return { active: act ? 'checked' in act.attrs : !!actHid && String(actHid.attrs.value || '').trim() === '1', filled: !missing.length, missing: missing };
   }
 
   // The emergency contact box on the same chart page: the element with class ls-emergency-container.
@@ -791,7 +794,7 @@
 
     // 4a and 4b (0.9.0). Addresses a claim needs. A claim copies the client address from the chart's demographics
     // and the subscriber address from the primary insurance. Either blank and every claim stops with "Client
-    // Address ... is missing!" or "Primary Subscriber Address ... is missing!" (Michael H., 30 Dec 2026).
+    // Address ... is missing!" or "Primary Subscriber Address ... is missing!" (seen 30 Dec 2026).
     // Only checked when the caller read them (Today's list doesn't), so other callers see no change.
     var demoUrl = inq ? '/inquiry/show/' + inq + '?section=demographics' : chart('');
     if (Object.prototype.hasOwnProperty.call(data, 'address')) {
@@ -2168,8 +2171,8 @@ var NP = (function () {
       row('Phone', inp('chot-npf-phone', (v.phone || pre.phone || '').replace(/[^\d]/g, ''), '160px')) +
       row('Street', inp('chot-npf-street', v.street || '') +
         '<div style="margin-top:4px;font-size:12px;color:#555"><button type="button" id="chot-npf-unity" style="padding:3px 10px;border-radius:6px;border:1px solid #0f766e;background:#fff;color:#0f766e;font-weight:600;cursor:pointer">Unity Living</button> ' +
-        (v.street ? '' : '<b style="color:#b45309">No address on the VOB.</b> ') + 'Claims can\'t go out without an address. No home and moving into Unity Living? Click Unity Living. Otherwise ask the patient.' +
-        (/yes|male|female/i.test(String(pre.housing || '')) && !v.street ? ' The prescreen says Unity Living housing.' : '') + '</div>') +
+        (v.street ? '' : '<b id="chot-npf-noaddr" style="color:#b45309">' + (v.address ? 'Couldn\'t read the VOB address. Type it in: ' + esc(v.address) + '.' : 'No address on the VOB.') + '</b> ') + 'Claims can\'t go out without an address. No home and moving into Unity Living? Click Unity Living. Otherwise ask the patient.' +
+        (/\b(yes|male|female)\b/i.test(String(pre.housing || '')) && !v.street ? ' The prescreen says Unity Living housing.' : '') + '</div>') +
       row('City, state, ZIP', inp('chot-npf-city', v.city || '', '45%') + ' ' + inp('chot-npf-state', v.state || 'AR', '60px') + ' ' + inp('chot-npf-zip', v.zip || '', '90px')) +
       row('Insurance', insRow) +
       row(c.id === '43' ? 'Medicaid ID' : 'Member ID', inp('chot-npf-member', c.id === '43' ? (v.medicaidId || v.memberId) : (v.memberId || v.medicaidId), '220px')) +
@@ -2205,10 +2208,11 @@ var NP = (function () {
     };
     if ($id('chot-npf-prog') && !op) { $id('chot-npf-prog').addEventListener('change', progWarn); }
     wireReferral();
-    // 0.9.0: Unity Living fills the house address (Mendy, 30 Dec 2026: same address as Stephen R. on 9 Dec).
+    // 0.9.0: Unity Living fills the house address (Mendy, 30 Dec 2026).
     var uni = $id('chot-npf-unity');
     if (uni) uni.addEventListener('click', function () {
       var set = function (id, val) { var el = $id(id); if (el) { el.value = val; el.dispatchEvent(new Event('input', { bubbles: true })); } };
+      var na = $id('chot-npf-noaddr'); if (na) na.style.display = 'none';
       set('chot-npf-street', UNITY_ADDR.street); set('chot-npf-city', UNITY_ADDR.city); set('chot-npf-state', UNITY_ADDR.state); set('chot-npf-zip', UNITY_ADDR.zip);
     });
     // 0.5.0: her changes on this screen are kept. They come back here only for the same VOB paste: a different
@@ -2462,6 +2466,7 @@ var NP = (function () {
     var miss = [];
     // 0.9.0: the address too. A chart saved without one fails every claim ("Client Address ... is missing!").
     ['first', 'last', 'dob', 'gender', 'street', 'city', 'state', 'zip', 'member', 'eff', 'adate', 'atime'].forEach(function (k) { if (!f[k]) miss.push(k); });
+    f.zip = f.zip.replace(/^(\d{5})-?\d{4}$/, '$1'); // ZIP+4: keep the first 5
     if (f.zip && !/^\d{5}$/.test(f.zip)) miss.push('zip5');
     if (f.state && !/^[A-Z]{2}$/.test(f.state)) miss.push('state2');
     var plain = { first: 'first name', last: 'last name', dob: 'date of birth', gender: 'gender', street: 'street (or click Unity Living)', city: 'city', state: 'state', zip: 'ZIP', zip5: 'a 5-digit ZIP', state2: 'a 2-letter state', member: 'member ID', eff: 'effective date', adate: 'admission date', atime: 'admission time' };
@@ -3271,17 +3276,24 @@ var CK = (function () {
   // most 4) and the one whose Active box is ticked is used. Gives { filled, missing } or { unknown: true }.
   // A claim copies the client address from here, so a blank one fails "Client Address ... is missing!".
   async function readAddress(ctx) {
+    if (!ctx.clientId) return undefined; // an inquiry with no chart yet: the line is left out, not "Couldn't check"
     var html = await chartPage(ctx);
     if (!html) return { unknown: true };
-    var ids = uniq((html.match(/\/demographic\/(\d+)\/edit/g) || []).map(function (x) { return x.match(/\d+/)[0]; })).slice(0, 4);
+    // Newest first (the highest id), at most 8.
+    var ids = uniq((html.match(/\/demographic\/(\d+)\/edit/g) || []).map(function (x) { return x.match(/\d+/)[0]; })).sort(function (a, b) { return b - a; }).slice(0, 8);
+    var read = [];
     for (var i = 0; i < ids.length; i++) {
       try {
         var res = await chotFetch('/demographic/' + ids[i] + '/edit', { credentials: 'same-origin' });
         if (!res.ok || String(res.url || '').indexOf('/demographic/' + ids[i]) < 0) continue;
         var d = parseDemographicAddress(await res.text());
-        if (!d.unknown && d.active) return { filled: d.filled, missing: d.missing };
+        if (d.unknown) continue;
+        if (d.active) return { filled: d.filled, missing: d.missing };
+        read.push(d);
       } catch (e) {}
     }
+    // Only one record and its Active box couldn't be read as ticked: it's the chart's only address, so use it.
+    if (ids.length === 1 && read.length === 1) return { filled: read[0].filled, missing: read[0].missing };
     return { unknown: true };
   }
 
@@ -3371,7 +3383,9 @@ var CK = (function () {
     var safe = function (fn) { return Promise.resolve().then(fn).catch(function () { return { unknown: true }; }); };
     var admission = await safe(function () { return readAdmission(ctx); });
     var rest = await Promise.all([readPayers, readContacts, readAllergies, readDiagnosis, readConsents, readAppointments, readAddress].map(function (fn) { return safe(function () { return fn(ctx, admission); }); }));
-    return { ids: { clientId: ctx.clientId, inquiryId: ctx.inquiryId }, admission: admission, payers: rest[0], contacts: rest[1], allergies: rest[2], diagnosis: rest[3], consents: rest[4], appointments: rest[5], address: rest[6] };
+    var out = { ids: { clientId: ctx.clientId, inquiryId: ctx.inquiryId }, admission: admission, payers: rest[0], contacts: rest[1], allergies: rest[2], diagnosis: rest[3], consents: rest[4], appointments: rest[5] };
+    if (rest[6] !== undefined) out.address = rest[6]; // left out (not checked) for an inquiry with no chart yet
+    return out;
   }
 
   // (c) the panel

@@ -104,7 +104,45 @@
     var verified = box ? 'checked' in box.attrs : hid ? (flag === '1' ? true : flag === '0' || flag === '' ? false : null) : null;
     var opts = sel ? (innerOf(html, 'select', sel.end) || '').split(/(?=<option\b)/i).filter(function (o) { return /^<option\b/i.test(o); }) : [];
     var chosen = opts.filter(function (o) { return 'selected' in tagAttrs((o.match(new RegExp('^<option' + TAG_REST, 'i')) || [''])[0]); })[0] || opts[0] || '';
-    return { hasMemberId: /\S/.test(member.attrs.value || ''), verified: verified, priority: htmlText(chosen.replace(/<\/option\s*>[\s\S]*$/i, '')) };
+    return { hasMemberId: /\S/.test(member.attrs.value || ''), verified: verified, priority: htmlText(chosen.replace(/<\/option\s*>[\s\S]*$/i, '')), subscriberAddress: subscriberAddressFilled(html) };
+  }
+
+  // 0.9.0: is the Primary Subscriber address filled in on the payer's page? Seen live 30 Dec 2026 on /payor/<id>
+  // (the view page readPayers already reads): input#insaddress, input#inscity, input#inszip (value when saved)
+  // and select#insusstate (the saved state has "selected"). A claim to this payer fails "Primary Subscriber
+  // Address/City/State/Zipcode is missing!" when any is blank. true when all four are filled, false when the boxes
+  // are there and one is blank, null when the page has no such boxes. The address itself is never kept.
+  function subscriberAddressFilled(html) {
+    var a = tagById(html, 'input', 'insaddress'), c = tagById(html, 'input', 'inscity'), z = tagById(html, 'input', 'inszip'), st = tagById(html, 'select', 'insusstate');
+    if (!a || !c || !z || !st) return null;
+    var filled = function (t) { return /\S/.test(t.attrs.value || ''); };
+    return filled(a) && filled(c) && filled(z) && selectedValue(html, st) !== '';
+  }
+  // The value of the option marked "selected" in a select found by tagById ('' when none is marked or it is blank).
+  function selectedValue(html, sel) {
+    var inner = innerOf(html, 'select', sel.end) || '', re = new RegExp('<option' + TAG_REST, 'gi'), m, a;
+    while ((m = re.exec(inner))) {
+      a = tagAttrs(m[0]);
+      if ('selected' in a) return a.value != null ? String(a.value).trim() : htmlText(inner.slice(m.index + m[0].length).replace(/<\/?option\b[\s\S]*$/i, ''));
+    }
+    return '';
+  }
+
+  // 0.9.0: the chart's demographics page (GET /demographic/<id>/edit). Seen live 30 Dec 2026: input#address,
+  // input#city, input#zip carry the saved value, select#usstate has the saved state "selected", and
+  // input#isactive is a checkbox that is "checked" on the active record (a chart keeps older, inactive ones).
+  // Returns { active: true or false, filled: true or false, missing: ['street', 'city', 'state', 'ZIP'] }, or
+  // { unknown: true } when the page has no address box (not a demographics page). The address is never kept.
+  function parseDemographicAddress(src) {
+    var html = pageHtml(src), a = tagById(html, 'input', 'address');
+    if (!a) return { unknown: true };
+    var c = tagById(html, 'input', 'city'), z = tagById(html, 'input', 'zip'), st = tagById(html, 'select', 'usstate'), act = tagById(html, 'input', 'isactive', 'checkbox'), actHid = act ? null : tagById(html, 'input', 'isactive', 'hidden');
+    var has = function (t) { return !!t && /\S/.test(t.attrs.value || ''); }, missing = [];
+    if (!has(a)) missing.push('street');
+    if (!has(c)) missing.push('city');
+    if (!st || selectedValue(html, st) === '') missing.push('state');
+    if (!has(z)) missing.push('ZIP');
+    return { active: act ? 'checked' in act.attrs : !!actHid && String(actHid.attrs.value || '').trim() === '1', filled: !missing.length, missing: missing };
   }
 
   // The emergency contact box on the same chart page: the element with class ls-emergency-container.

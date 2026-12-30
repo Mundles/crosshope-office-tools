@@ -92,7 +92,7 @@ var CK = (function () {
     }
     var list = active.map(function (r) {
       var v = r === prim ? view : null;
-      return { name: r.name, primary: r.primary, verified: v && typeof v.verified === 'boolean' ? v.verified : r.listVerified, hasMemberId: v ? v.hasMemberId : null };
+      return { name: r.name, primary: r.primary, verified: v && typeof v.verified === 'boolean' ? v.verified : r.listVerified, hasMemberId: v ? v.hasMemberId : null, subscriberAddress: v && typeof v.subscriberAddress === 'boolean' ? v.subscriberAddress : null };
     });
     return { count: rows.length, censusPayerName: censusName, list: list };
   }
@@ -113,6 +113,25 @@ var CK = (function () {
     var ph = await res.text();
     var ids = uniq((ph.match(/\/payor\/(\d+)\/edit/g) || []).map(function (x) { return x.match(/\d+/)[0]; }));
     return { count: ids.length, censusPayerName: censusName, list: null };
+  }
+
+  // readAddress (0.9.0): the address on the chart's ACTIVE demographics record. The chart page (chartPage) links
+  // each demographics record as /demographic/<id>/edit; a chart keeps older, inactive ones, so each is opened (at
+  // most 4) and the one whose Active box is ticked is used. Gives { filled, missing } or { unknown: true }.
+  // A claim copies the client address from here, so a blank one fails "Client Address ... is missing!".
+  async function readAddress(ctx) {
+    var html = await chartPage(ctx);
+    if (!html) return { unknown: true };
+    var ids = uniq((html.match(/\/demographic\/(\d+)\/edit/g) || []).map(function (x) { return x.match(/\d+/)[0]; })).slice(0, 4);
+    for (var i = 0; i < ids.length; i++) {
+      try {
+        var res = await chotFetch('/demographic/' + ids[i] + '/edit', { credentials: 'same-origin' });
+        if (!res.ok || String(res.url || '').indexOf('/demographic/' + ids[i]) < 0) continue;
+        var d = parseDemographicAddress(await res.text());
+        if (!d.unknown && d.active) return { filled: d.filled, missing: d.missing };
+      } catch (e) {}
+    }
+    return { unknown: true };
   }
 
   // readAllergies: the Allergies table in the chart's Medical section, read in a
@@ -200,8 +219,8 @@ var CK = (function () {
     var ctx = { clientId: (location.pathname.match(/\/client\/index\/(\d+)/) || [])[1] || '', inquiryId: (location.pathname.match(/\/inquiry\/show\/(\d+)/) || [])[1] || '' };
     var safe = function (fn) { return Promise.resolve().then(fn).catch(function () { return { unknown: true }; }); };
     var admission = await safe(function () { return readAdmission(ctx); });
-    var rest = await Promise.all([readPayers, readContacts, readAllergies, readDiagnosis, readConsents, readAppointments].map(function (fn) { return safe(function () { return fn(ctx, admission); }); }));
-    return { ids: { clientId: ctx.clientId, inquiryId: ctx.inquiryId }, admission: admission, payers: rest[0], contacts: rest[1], allergies: rest[2], diagnosis: rest[3], consents: rest[4], appointments: rest[5] };
+    var rest = await Promise.all([readPayers, readContacts, readAllergies, readDiagnosis, readConsents, readAppointments, readAddress].map(function (fn) { return safe(function () { return fn(ctx, admission); }); }));
+    return { ids: { clientId: ctx.clientId, inquiryId: ctx.inquiryId }, admission: admission, payers: rest[0], contacts: rest[1], allergies: rest[2], diagnosis: rest[3], consents: rest[4], appointments: rest[5], address: rest[6] };
   }
 
   // (c) the panel
@@ -254,6 +273,6 @@ var CK = (function () {
     run();
   }
 
-  return { open: open, gather: gather, consentsFor: consentsFor, readAdmission: readAdmission, readPayers: readPayers, readPayerRows: readPayerRows, readContacts: readContacts, readAllergies: readAllergies, readDiagnosis: readDiagnosis, readConsents: readConsents, readAppointments: readAppointments };
+  return { open: open, gather: gather, consentsFor: consentsFor, readAdmission: readAdmission, readPayers: readPayers, readPayerRows: readPayerRows, readContacts: readContacts, readAllergies: readAllergies, readDiagnosis: readDiagnosis, readConsents: readConsents, readAppointments: readAppointments, readAddress: readAddress };
 })();
 

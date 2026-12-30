@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         CrossHope Office Tools
 // @namespace    https://crosshopetreatment.com/office-tools
-// @version      0.8.0
-// @description  CrossHope office helpers for LightningStep: New patient (PHP, IOP or Outpatient, from the Teams VOB), Chart check, Insurance (a changed insurance), Verify insurance, Emergency contact, Today's list, Attendance (check in), Morning check (the last weekday's PHP and IOP list: absences and their reasons, notes, discharges), End of day report (the daily report for Abigail from LightningStep, in the Excel template, with the email ready), Discharge, ROI, New letter (CrossHope letterhead in Word) and Help. 0.6.3: three more excused reasons (Psychiatric or detox stay, Jail or lockup, Out of town (family visit)). 0.7.0: End of day report. 0.7.1: the report's email opens with the Cc line filled in. 0.8.0: Attendance's Not here clears a day someone was marked Present in group by mistake (unsigned note, not billed).
+// @version      0.9.0
+// @description  CrossHope office helpers for LightningStep: New patient (PHP, IOP or Outpatient, from the Teams VOB), Chart check, Insurance (a changed insurance), Verify insurance, Emergency contact, Today's list, Attendance (check in), Morning check (the last weekday's PHP and IOP list: absences and their reasons, notes, discharges), End of day report (the daily report for Abigail from LightningStep, in the Excel template, with the email ready), Discharge, ROI, New letter (CrossHope letterhead in Word) and Help. 0.6.3: three more excused reasons (Psychiatric or detox stay, Jail or lockup, Out of town (family visit)). 0.7.0: End of day report. 0.7.1: the report's email opens with the Cc line filled in. 0.8.0: Attendance's Not here clears a day someone was marked Present in group by mistake (unsigned note, not billed). 0.9.0: New patient needs an address (Unity Living button for clients moving into the house); Chart check flags a chart or primary insurance with no address.
 // @author       CrossHope
 // @match        https://chtc.lightningstep.com/*
 // @match        https://restaurabh.sharepoint.com/sites/RestauraBH/*
@@ -28,7 +28,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.8.0';
+  var VERSION = '0.9.0';
   // Written into LightningStep notes so the record shows which tool made the entry.
   var TOOL = 'Office Tools';
 
@@ -586,7 +586,42 @@
     var verified = box ? 'checked' in box.attrs : hid ? (flag === '1' ? true : flag === '0' || flag === '' ? false : null) : null;
     var opts = sel ? (innerOf(html, 'select', sel.end) || '').split(/(?=<option\b)/i).filter(function (o) { return /^<option\b/i.test(o); }) : [];
     var chosen = opts.filter(function (o) { return 'selected' in tagAttrs((o.match(new RegExp('^<option' + TAG_REST, 'i')) || [''])[0]); })[0] || opts[0] || '';
-    return { hasMemberId: /\S/.test(member.attrs.value || ''), verified: verified, priority: htmlText(chosen.replace(/<\/option\s*>[\s\S]*$/i, '')) };
+    return { hasMemberId: /\S/.test(member.attrs.value || ''), verified: verified, priority: htmlText(chosen.replace(/<\/option\s*>[\s\S]*$/i, '')), subscriberAddress: subscriberAddressFilled(html) };
+  }
+
+  // 0.9.0: is the Primary Subscriber address filled in on the payer's page? Seen live 30 Dec 2026 on /payor/<id>
+  // (the view page readPayers already reads): input#insaddress, input#inscity, input#inszip (value when saved)
+  // and select#insusstate (the saved state has "selected"). A claim to this payer fails "Primary Subscriber
+  // Address/City/State/Zipcode is missing!" when any is blank. true when all four are filled, false when the boxes
+  // are there and one is blank, null when the page has no such boxes. The address itself is never kept.
+  function subscriberAddressFilled(html) {
+    var a = tagById(html, 'input', 'insaddress'), c = tagById(html, 'input', 'inscity'), z = tagById(html, 'input', 'inszip'), st = tagById(html, 'select', 'insusstate');
+    if (!a || !c || !z || !st) return null;
+    var filled = function (t) { return /\S/.test(t.attrs.value || ''); };
+    return filled(a) && filled(c) && filled(z) && selectedValue(html, st) !== '';
+  }
+  // The value of the option marked "selected" in a select found by tagById ('' when none is marked or it is blank).
+  function selectedValue(html, sel) {
+    var inner = innerOf(html, 'select', sel.end) || '', re = new RegExp('<option' + TAG_REST, 'gi'), m, a;
+    while ((m = re.exec(inner))) { a = tagAttrs(m[0]); if ('selected' in a) return String(a.value || '').trim(); }
+    return '';
+  }
+
+  // 0.9.0: the chart's demographics page (GET /demographic/<id>/edit). Seen live 30 Dec 2026: input#address,
+  // input#city, input#zip carry the saved value, select#usstate has the saved state "selected", and
+  // input#isactive is a checkbox that is "checked" on the active record (a chart keeps older, inactive ones).
+  // Returns { active: true or false, filled: true or false, missing: ['street', 'city', 'state', 'ZIP'] }, or
+  // { unknown: true } when the page has no address box (not a demographics page). The address is never kept.
+  function parseDemographicAddress(src) {
+    var html = pageHtml(src), a = tagById(html, 'input', 'address');
+    if (!a) return { unknown: true };
+    var c = tagById(html, 'input', 'city'), z = tagById(html, 'input', 'zip'), st = tagById(html, 'select', 'usstate'), act = tagById(html, 'input', 'isactive', 'checkbox');
+    var has = function (t) { return !!t && /\S/.test(t.attrs.value || ''); }, missing = [];
+    if (!has(a)) missing.push('street');
+    if (!has(c)) missing.push('city');
+    if (!st || selectedValue(html, st) === '') missing.push('state');
+    if (!has(z)) missing.push('ZIP');
+    return { active: !!act && 'checked' in act.attrs, filled: !missing.length, missing: missing };
   }
 
   // The emergency contact box on the same chart page: the element with class ls-emergency-container.
@@ -693,6 +728,7 @@
   //   allergies:    { count, nkda } or { unknown: true },
   //   diagnosis:    { primary } or { unknown: true },
   //   consents:     { list: [{ name, signed, expired }] } or { unknown: true },
+  //   address:      { filled, missing: ['street', 'city', 'state', 'ZIP'] } or { unknown: true } (0.9.0; left out = not checked)
   //   appointments: { next: '2026-12-08T09:00' or null, nextGroup: the same for group sessions (may be left out) }
   //                 or { unknown: true } }
   // payers.list holds the ACTIVE payers only; payers.count is every payer row on the chart.
@@ -751,6 +787,24 @@
       else if (prim.hasMemberId === true) add('member-id', L4, 'ok', 'A member ID is filled in.', '');
       else if (prim.hasMemberId === false) add('member-id', L4, 'missing', 'The member ID is blank.', payersUrl);
       else cant('member-id', L4, 'Open the primary insurance and check that the member ID is filled in.', payersUrl);
+    }
+
+    // 4a and 4b (0.9.0). Addresses a claim needs. A claim copies the client address from the chart's demographics
+    // and the subscriber address from the primary insurance. Either blank and every claim stops with "Client
+    // Address ... is missing!" or "Primary Subscriber Address ... is missing!" (Michael H., 30 Dec 2026).
+    // Only checked when the caller read them (Today's list doesn't), so other callers see no change.
+    var demoUrl = inq ? '/inquiry/show/' + inq + '?section=demographics' : chart('');
+    if (Object.prototype.hasOwnProperty.call(data, 'address')) {
+      var AD = data.address, LA = 'Address is on the chart';
+      if (unk(AD) || typeof AD.filled !== 'boolean') cant('address', LA, 'Open Demographics on the chart and look.', demoUrl);
+      else if (AD.filled) add('address', LA, 'ok', 'Street, city, state and ZIP are filled in.', '');
+      else add('address', LA, 'missing', 'Blank: ' + (AD.missing && AD.missing.length ? AD.missing.join(', ') : 'the address') + '. Claims can\'t go out without it. No home? Use Unity Living if they live there (901 E 29th Ave, Pine Bluff, AR 71601), or ask Mendy.', demoUrl);
+    }
+    if (prim && prim.subscriberAddress !== undefined) {
+      var LS = 'Primary insurance has the subscriber address';
+      if (prim.subscriberAddress === true) add('subscriber-address', LS, 'ok', 'The Primary Subscriber address is filled in.', '');
+      else if (prim.subscriberAddress === false) add('subscriber-address', LS, 'missing', 'The Primary Subscriber address on ' + (prim.name || 'the primary insurance') + ' is blank. Claims can\'t go out without it. Ask Mendy to fill it from the chart.', payersUrl);
+      else cant('subscriber-address', LS, 'Open the primary insurance and check the Primary Subscriber address.', payersUrl);
     }
 
     // 5. emergency contact
@@ -1522,8 +1576,8 @@ async function pdfText(bytes, inflate) {
     box.id = 'chot-help';
     box.style.cssText = 'position:fixed;left:18px;bottom:74px;z-index:2147483647;background:#fff;border:3px solid #475569;border-radius:12px;padding:16px;width:min(560px,94vw);max-height:78vh;overflow:auto;font:15px system-ui,"Segoe UI",sans-serif;color:#111;box-shadow:0 8px 30px rgba(0,0,0,.3)';
     var items = [
-      ['New patient', 'newPatient', 'Pick PHP or IOP, or Outpatient. Paste the newest VOB message from the VOB chat in Teams. For PHP or IOP, drop the prescreen PDF too. Outpatient has no prescreen. Check one screen, then save. It makes the inquiry, the insurance, the admission and the allergies, and gives you a message to paste in the VOB chat.'],
-      ['Chart check', 'chartCheck', 'Shows what a chart still needs. It only reads the chart. It changes nothing.'],
+      ['New patient', 'newPatient', 'Pick PHP or IOP, or Outpatient. Paste the newest VOB message from the VOB chat in Teams. For PHP or IOP, drop the prescreen PDF too. Outpatient has no prescreen. Check one screen, then save. The address is required: claims can\'t go out without one. No home and moving into Unity Living? Click Unity Living. It makes the inquiry, the insurance, the admission and the allergies, and gives you a message to paste in the VOB chat.'],
+      ['Chart check', 'chartCheck', 'Shows what a chart still needs, including the address on the chart and on the primary insurance (claims stop without them). It only reads the chart. It changes nothing.'],
       ['Attendance', 'attendance', 'Check in a PHP or IOP patient who came today: click Check in next to their name. It marks the day attended in LightningStep and puts them on the group list for Connie. Undo takes a check-in back until the day is billed or Connie marks them Present in group. If someone was marked Present in group but wasn\'t here, click Not here: it clears that day so a discharge can go through (not once Connie signs the note or the day is billed). Connie marks the group and writes the note.'],
       ['Morning check', 'morningCheck', 'Each morning, checks the last weekday\'s PHP and IOP list: who was here, who wasn\'t and why, whose notes aren\'t written or signed, and who was discharged. Pick the reason for an absence whose note isn\'t signed yet. Mark someone nobody marked as absent, with the reason. "Copy the list for Teams" gives Christy and Connie what is theirs.'],
       ['End of day report', 'eodReport', 'Makes the daily report for Abigail from LightningStep: census by payor, who was in group and other visits, admissions (with Assessed: Biopsych, Trish, Both or No), absences with their reasons, discharges, and program or payor changes. Click 1 to download the Excel file and 2 to open the email to Abigail (Malky, Esther Freund and Mendy copied). Attach the file, read it over, then send. It only reads LightningStep. It changes nothing.'],
@@ -2112,7 +2166,10 @@ var NP = (function () {
       row('Date of birth', '<input id="chot-npf-dob" type="date" value="' + esc(isoDate(v.dob)) + '" style="padding:5px">') +
       row('Gender', '<select id="chot-npf-gender" style="padding:5px"><option value="">Pick one</option><option value="F"' + (gender === 'F' ? ' selected' : '') + '>Female</option><option value="M"' + (gender === 'M' ? ' selected' : '') + '>Male</option></select>' + (gender ? ' <span style="color:#555">(from the prescreen housing answer)</span>' : '')) +
       row('Phone', inp('chot-npf-phone', (v.phone || pre.phone || '').replace(/[^\d]/g, ''), '160px')) +
-      row('Street', inp('chot-npf-street', v.street || '')) +
+      row('Street', inp('chot-npf-street', v.street || '') +
+        '<div style="margin-top:4px;font-size:12px;color:#555"><button type="button" id="chot-npf-unity" style="padding:3px 10px;border-radius:6px;border:1px solid #0f766e;background:#fff;color:#0f766e;font-weight:600;cursor:pointer">Unity Living</button> ' +
+        (v.street ? '' : '<b style="color:#b45309">No address on the VOB.</b> ') + 'Claims can\'t go out without an address. No home and moving into Unity Living? Click Unity Living. Otherwise ask the patient.' +
+        (/yes|male|female/i.test(String(pre.housing || '')) && !v.street ? ' The prescreen says Unity Living housing.' : '') + '</div>') +
       row('City, state, ZIP', inp('chot-npf-city', v.city || '', '45%') + ' ' + inp('chot-npf-state', v.state || 'AR', '60px') + ' ' + inp('chot-npf-zip', v.zip || '', '90px')) +
       row('Insurance', insRow) +
       row(c.id === '43' ? 'Medicaid ID' : 'Member ID', inp('chot-npf-member', c.id === '43' ? (v.medicaidId || v.memberId) : (v.memberId || v.medicaidId), '220px')) +
@@ -2148,6 +2205,12 @@ var NP = (function () {
     };
     if ($id('chot-npf-prog') && !op) { $id('chot-npf-prog').addEventListener('change', progWarn); }
     wireReferral();
+    // 0.9.0: Unity Living fills the house address (Mendy, 30 Dec 2026: same address as Stephen R. on 9 Dec).
+    var uni = $id('chot-npf-unity');
+    if (uni) uni.addEventListener('click', function () {
+      var set = function (id, val) { var el = $id(id); if (el) { el.value = val; el.dispatchEvent(new Event('input', { bubbles: true })); } };
+      set('chot-npf-street', UNITY_ADDR.street); set('chot-npf-city', UNITY_ADDR.city); set('chot-npf-state', UNITY_ADDR.state); set('chot-npf-zip', UNITY_ADDR.zip);
+    });
     // 0.5.0: her changes on this screen are kept. They come back here only for the same VOB paste: a different
     // paste drops them, so one person's changes never land on another person.
     var sig = (blank ? 'blank|' : '') + String(state.vobText || '').replace(/\s+/g, ' ').trim();
@@ -2377,6 +2440,9 @@ var NP = (function () {
     } finally { try { fr.remove(); } catch (x) {} }
   }
 
+  // Unity Living, the recovery house most CrossHope clients with no home move into. One address, no unit.
+  var UNITY_ADDR = { street: '901 E 29th Ave', city: 'Pine Bluff', state: 'AR', zip: '71601' };
+
   async function run() {
     var D = state.data, op = !!D.op, g = function (id) { return ($id(id).value || '').trim(); };
     var f = {
@@ -2394,8 +2460,11 @@ var NP = (function () {
       D.contract = { id: picked[0], name: picked[1], program: '', flags: [] };
     }
     var miss = [];
-    ['first', 'last', 'dob', 'gender', 'member', 'eff', 'adate', 'atime'].forEach(function (k) { if (!f[k]) miss.push(k); });
-    var plain = { first: 'first name', last: 'last name', dob: 'date of birth', gender: 'gender', member: 'member ID', eff: 'effective date', adate: 'admission date', atime: 'admission time' };
+    // 0.9.0: the address too. A chart saved without one fails every claim ("Client Address ... is missing!").
+    ['first', 'last', 'dob', 'gender', 'street', 'city', 'state', 'zip', 'member', 'eff', 'adate', 'atime'].forEach(function (k) { if (!f[k]) miss.push(k); });
+    if (f.zip && !/^\d{5}$/.test(f.zip)) miss.push('zip5');
+    if (f.state && !/^[A-Z]{2}$/.test(f.state)) miss.push('state2');
+    var plain = { first: 'first name', last: 'last name', dob: 'date of birth', gender: 'gender', street: 'street (or click Unity Living)', city: 'city', state: 'state', zip: 'ZIP', zip5: 'a 5-digit ZIP', state2: 'a 2-letter state', member: 'member ID', eff: 'effective date', adate: 'admission date', atime: 'admission time' };
     if (miss.length) { $id('chot-np-m').innerHTML = '<span style="color:#b91c1c">Fill in: ' + miss.map(function (k) { return plain[k] || k; }).join(', ') + '</span>'; return; }
     var demo = /^demo$/i.test(f.first);
     // Outpatient goes to LightningStep's OP program (subprogram 3). PHP and IOP as before.
@@ -3174,7 +3243,7 @@ var CK = (function () {
     }
     var list = active.map(function (r) {
       var v = r === prim ? view : null;
-      return { name: r.name, primary: r.primary, verified: v && typeof v.verified === 'boolean' ? v.verified : r.listVerified, hasMemberId: v ? v.hasMemberId : null };
+      return { name: r.name, primary: r.primary, verified: v && typeof v.verified === 'boolean' ? v.verified : r.listVerified, hasMemberId: v ? v.hasMemberId : null, subscriberAddress: v && typeof v.subscriberAddress === 'boolean' ? v.subscriberAddress : null };
     });
     return { count: rows.length, censusPayerName: censusName, list: list };
   }
@@ -3195,6 +3264,25 @@ var CK = (function () {
     var ph = await res.text();
     var ids = uniq((ph.match(/\/payor\/(\d+)\/edit/g) || []).map(function (x) { return x.match(/\d+/)[0]; }));
     return { count: ids.length, censusPayerName: censusName, list: null };
+  }
+
+  // readAddress (0.9.0): the address on the chart's ACTIVE demographics record. The chart page (chartPage) links
+  // each demographics record as /demographic/<id>/edit; a chart keeps older, inactive ones, so each is opened (at
+  // most 4) and the one whose Active box is ticked is used. Gives { filled, missing } or { unknown: true }.
+  // A claim copies the client address from here, so a blank one fails "Client Address ... is missing!".
+  async function readAddress(ctx) {
+    var html = await chartPage(ctx);
+    if (!html) return { unknown: true };
+    var ids = uniq((html.match(/\/demographic\/(\d+)\/edit/g) || []).map(function (x) { return x.match(/\d+/)[0]; })).slice(0, 4);
+    for (var i = 0; i < ids.length; i++) {
+      try {
+        var res = await chotFetch('/demographic/' + ids[i] + '/edit', { credentials: 'same-origin' });
+        if (!res.ok || String(res.url || '').indexOf('/demographic/' + ids[i]) < 0) continue;
+        var d = parseDemographicAddress(await res.text());
+        if (!d.unknown && d.active) return { filled: d.filled, missing: d.missing };
+      } catch (e) {}
+    }
+    return { unknown: true };
   }
 
   // readAllergies: the Allergies table in the chart's Medical section, read in a
@@ -3282,8 +3370,8 @@ var CK = (function () {
     var ctx = { clientId: (location.pathname.match(/\/client\/index\/(\d+)/) || [])[1] || '', inquiryId: (location.pathname.match(/\/inquiry\/show\/(\d+)/) || [])[1] || '' };
     var safe = function (fn) { return Promise.resolve().then(fn).catch(function () { return { unknown: true }; }); };
     var admission = await safe(function () { return readAdmission(ctx); });
-    var rest = await Promise.all([readPayers, readContacts, readAllergies, readDiagnosis, readConsents, readAppointments].map(function (fn) { return safe(function () { return fn(ctx, admission); }); }));
-    return { ids: { clientId: ctx.clientId, inquiryId: ctx.inquiryId }, admission: admission, payers: rest[0], contacts: rest[1], allergies: rest[2], diagnosis: rest[3], consents: rest[4], appointments: rest[5] };
+    var rest = await Promise.all([readPayers, readContacts, readAllergies, readDiagnosis, readConsents, readAppointments, readAddress].map(function (fn) { return safe(function () { return fn(ctx, admission); }); }));
+    return { ids: { clientId: ctx.clientId, inquiryId: ctx.inquiryId }, admission: admission, payers: rest[0], contacts: rest[1], allergies: rest[2], diagnosis: rest[3], consents: rest[4], appointments: rest[5], address: rest[6] };
   }
 
   // (c) the panel
@@ -3336,7 +3424,7 @@ var CK = (function () {
     run();
   }
 
-  return { open: open, gather: gather, consentsFor: consentsFor, readAdmission: readAdmission, readPayers: readPayers, readPayerRows: readPayerRows, readContacts: readContacts, readAllergies: readAllergies, readDiagnosis: readDiagnosis, readConsents: readConsents, readAppointments: readAppointments };
+  return { open: open, gather: gather, consentsFor: consentsFor, readAdmission: readAdmission, readPayers: readPayers, readPayerRows: readPayerRows, readContacts: readContacts, readAllergies: readAllergies, readDiagnosis: readDiagnosis, readConsents: readConsents, readAppointments: readAppointments, readAddress: readAddress };
 })();
 
 // ---------- Insurance changed (0.2.0) ----------
@@ -5011,7 +5099,7 @@ var EOD = (function () {
         CONTRACTS: CONTRACTS, ruleProgram: ruleProgram, isOutpatient: isOutpatient, OP_SUB: OP_SUB, OP_LABEL: OP_LABEL,
         samePerson: samePerson, dayBefore: dayBefore, chatMessage: chatMessage, checkInsuranceChange: checkInsuranceChange,
         evaluateChart: evaluateChart, pdfText: pdfText,
-        parsePayerRows: parsePayerRows, parsePayerView: parsePayerView, parseEmergency: parseEmergency,
+        parsePayerRows: parsePayerRows, parsePayerView: parsePayerView, parseDemographicAddress: parseDemographicAddress, subscriberAddressFilled: subscriberAddressFilled, parseEmergency: parseEmergency,
         pickPrimaryDiagnosis: pickPrimaryDiagnosis, parseConsents: parseConsents, pickNextAppointment: pickNextAppointment,
         leftPage: leftPage,
         mcAbsence: mcAbsence, mcAbsenceText: mcAbsenceText, mcPrevWeekday: mcPrevWeekday, mcStatus: mcStatus, mcAwayBefore: mcAwayBefore, mcCleanReason: mcCleanReason, mcHoliday: mcHoliday, MC_REASONS: MC_REASONS,

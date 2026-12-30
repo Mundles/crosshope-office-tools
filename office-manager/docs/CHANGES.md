@@ -1,5 +1,11 @@
 # Office Tools: changes
 
+## 0.9.0 (30 Dec 2026)
+- New patient: street, city, state and ZIP are required (5-digit ZIP, 2-letter state). A **Unity Living** button under Street fills 901 E 29th Ave, Pine Bluff, AR 71601. When the VOB has no address the screen says so, and adds a line when the prescreen says Unity Living housing.
+- Chart check: two new lines. **Address is on the chart** (the active demographics record: street, city, state, ZIP) and **Primary insurance has the subscriber address** (the Primary Subscriber block on the primary payer). Both are Missing when blank. Today's list is unchanged (it doesn't read them).
+- Help updated.
+Why: Michael H. was added 12/29 from a VOB and prescreen with no address (homeless). His claim stopped with Client and Primary Subscriber Address/City/State/Zipcode missing, the same as Stephen R. on 9 Dec and Dale A. on 7 Dec. The button let the chart save with no address, and Chart check didn't look.
+
 ## 0.8.0 (28 Dec 2026)
 Attendance: **Not here** ("Not here today" on today). For someone checked in AND marked Present in Connie's group who wasn't here (Undo is refused then). It reads LightningStep again and refuses a billed day, a signed note, a note already in error, a note that doesn't match the person or the session, more than one group that day, and two people with one name. After a confirm it marks the group note Entered in Error (`POST /eielog/markeie`), reads the note back, and only then takes the day off the census and retires the attendance row (`DELETE /attendance/unmarkattended/<census>`). Works on earlier days too. Discharge's "attendance after the discharge date" stop now points to it. Help updated.
 Why: a patient marked Present on a day after he left couldn't be discharged from Office Tools.

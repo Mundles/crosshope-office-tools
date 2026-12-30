@@ -6,6 +6,7 @@
   //   allergies:    { count, nkda } or { unknown: true },
   //   diagnosis:    { primary } or { unknown: true },
   //   consents:     { list: [{ name, signed, expired }] } or { unknown: true },
+  //   address:      { filled, missing: ['street', 'city', 'state', 'ZIP'] } or { unknown: true } (0.9.0; left out = not checked)
   //   appointments: { next: '2026-12-08T09:00' or null, nextGroup: the same for group sessions (may be left out) }
   //                 or { unknown: true } }
   // payers.list holds the ACTIVE payers only; payers.count is every payer row on the chart.
@@ -64,6 +65,24 @@
       else if (prim.hasMemberId === true) add('member-id', L4, 'ok', 'A member ID is filled in.', '');
       else if (prim.hasMemberId === false) add('member-id', L4, 'missing', 'The member ID is blank.', payersUrl);
       else cant('member-id', L4, 'Open the primary insurance and check that the member ID is filled in.', payersUrl);
+    }
+
+    // 4a and 4b (0.9.0). Addresses a claim needs. A claim copies the client address from the chart's demographics
+    // and the subscriber address from the primary insurance. Either blank and every claim stops with "Client
+    // Address ... is missing!" or "Primary Subscriber Address ... is missing!" (Michael H., 30 Dec 2026).
+    // Only checked when the caller read them (Today's list doesn't), so other callers see no change.
+    var demoUrl = inq ? '/inquiry/show/' + inq + '?section=demographics' : chart('');
+    if (Object.prototype.hasOwnProperty.call(data, 'address')) {
+      var AD = data.address, LA = 'Address is on the chart';
+      if (unk(AD) || typeof AD.filled !== 'boolean') cant('address', LA, 'Open Demographics on the chart and look.', demoUrl);
+      else if (AD.filled) add('address', LA, 'ok', 'Street, city, state and ZIP are filled in.', '');
+      else add('address', LA, 'missing', 'Blank: ' + (AD.missing && AD.missing.length ? AD.missing.join(', ') : 'the address') + '. Claims can\'t go out without it. No home? Use Unity Living if they live there (901 E 29th Ave, Pine Bluff, AR 71601), or ask Mendy.', demoUrl);
+    }
+    if (prim && prim.subscriberAddress !== undefined) {
+      var LS = 'Primary insurance has the subscriber address';
+      if (prim.subscriberAddress === true) add('subscriber-address', LS, 'ok', 'The Primary Subscriber address is filled in.', '');
+      else if (prim.subscriberAddress === false) add('subscriber-address', LS, 'missing', 'The Primary Subscriber address on ' + (prim.name || 'the primary insurance') + ' is blank. Claims can\'t go out without it. Ask Mendy to fill it from the chart.', payersUrl);
+      else cant('subscriber-address', LS, 'Open the primary insurance and check the Primary Subscriber address.', payersUrl);
     }
 
     // 5. emergency contact

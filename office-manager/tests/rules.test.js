@@ -435,3 +435,46 @@ test('review fixes: visits leave out paperwork and stray drafts; named plans bef
   const b = T.drMailBody({ totals: { PHP: 1, IOP: 1 }, inGroup: { PHP: 1, IOP: 0 }, admissions: [], discharges: [], absences: [['A', 'x'], ['B', 'y'], ['C', 'Not marked in LightningStep yet']], notMarked: 1, changes: [] }, 'Monday 12/28/26');
   assert.ok(b.includes('Absences: 2 (and 1 not marked in LightningStep yet).'));
 });
+
+// ---------- 0.9.0 address guard (made-up pages, shaped like LightningStep's on 30 Dec 2026) ----------
+const PAYER_PAGE = (addr) => '<input id="memberidnumber" value="X1"><input type="hidden" id="isverified" value="1">' +
+  '<select id="planpriority"><option value="1" selected>Primary</option></select>' +
+  '<input type="text" id="insaddress" name="insaddress" value="' + (addr ? '100 Main St' : '') + '"><input type="text" id="inscity" value="' + (addr ? 'Pine Bluff' : '') + '">' +
+  '<select id="insusstate"><option value=""></option><option value="AR"' + (addr ? ' selected' : '') + '>AR</option></select><input type="text" id="inszip" value="' + (addr ? '71601' : '') + '">';
+const DEMO_PAGE = (addr, active) => '<input type="text" id="address" name="address" value="' + (addr ? '100 Main St' : '') + '"><input id="city" value="' + (addr ? 'Pine Bluff' : '') + '">' +
+  '<select id="usstate"><option value=""></option><option value="AR"' + (addr ? ' selected' : '') + '>AR</option></select><input id="zip" value="' + (addr ? '71601' : '') + '">' +
+  '<input type="checkbox" id="isactive" value="1"' + (active ? ' checked' : '') + '>';
+
+test('parsePayerView: subscriber address filled or blank', () => {
+  assert.strictEqual(T.parsePayerView(PAYER_PAGE(true)).subscriberAddress, true);
+  assert.strictEqual(T.parsePayerView(PAYER_PAGE(false)).subscriberAddress, false);
+  assert.strictEqual(T.parsePayerView('<input id="memberidnumber" value="">').subscriberAddress, null);
+});
+
+test('parseDemographicAddress: active record, filled or what is blank', () => {
+  assert.deepStrictEqual(T.parseDemographicAddress(DEMO_PAGE(true, true)), { active: true, filled: true, missing: [] });
+  assert.deepStrictEqual(T.parseDemographicAddress(DEMO_PAGE(false, true)), { active: true, filled: false, missing: ['street', 'city', 'state', 'ZIP'] });
+  assert.strictEqual(T.parseDemographicAddress(DEMO_PAGE(true, false)).active, false);
+  assert.strictEqual(T.parseDemographicAddress('<p>sign in</p>').unknown, true);
+});
+
+test('evaluateChart: blank chart and subscriber address are missing; left out means not checked', () => {
+  const base = {
+    ids: { clientId: '1', inquiryId: '2' },
+    admission: { admitted: true, program: 'IOP', payerName: 'Medicaid Arkansas', openAdmission: true },
+    contacts: { list: [] }, allergies: { unknown: true }, diagnosis: { unknown: true }, consents: { list: [] }, appointments: { unknown: true }
+  };
+  const blank = T.evaluateChart(Object.assign({}, base, { address: { filled: false, missing: ['street', 'city', 'state', 'ZIP'] },
+    payers: { count: 1, list: [{ name: 'Medicaid Arkansas', primary: true, verified: true, hasMemberId: true, subscriberAddress: false }] } }));
+  const by = Object.fromEntries(blank.map(i => [i.id, i]));
+  assert.strictEqual(by.address.status, 'missing');
+  assert.match(by.address.detail, /Unity Living/);
+  assert.strictEqual(by.address.fixUrl, '/inquiry/show/2?section=demographics');
+  assert.strictEqual(by['subscriber-address'].status, 'missing');
+  const ok = T.evaluateChart(Object.assign({}, base, { address: { filled: true, missing: [] },
+    payers: { count: 1, list: [{ name: 'Medicaid Arkansas', primary: true, verified: true, hasMemberId: true, subscriberAddress: true }] } }));
+  const by2 = Object.fromEntries(ok.map(i => [i.id, i.status]));
+  assert.strictEqual(by2.address, 'ok'); assert.strictEqual(by2['subscriber-address'], 'ok');
+  const old = T.evaluateChart(Object.assign({}, base, { payers: { count: 1, list: [{ name: 'Medicaid Arkansas', primary: true, verified: true, hasMemberId: true }] } }));
+  assert.ok(!old.some(i => i.id === 'address' || i.id === 'subscriber-address'));
+});

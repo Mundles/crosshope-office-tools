@@ -14,6 +14,7 @@ office-manager/
     shared/                       parts with no page, used by several buttons (tested in tests/)
     tools/                        one part per button
   tests/rules.test.js             node tests for the shared parts (made-up data only)
+  tests/lucet-delegate.test.js    node tests for the Lucet form (needs pdf-lib for the fill tests: npm i pdf-lib@1.17.1)
   tests/mock_attendance.py        Playwright practice test of Attendance against a fake LightningStep
   tests/mock_morning.py           Playwright practice test of Morning check against a fake LightningStep
   tests/mock_morning_stale.py     Morning check: a list that went stale (Christy changed the mark or reason) writes nothing
@@ -50,6 +51,9 @@ office-manager/
 | `src/tools/emergency-contact.js` | **Emergency contact**: adds one to the chart |
 | `src/tools/discharge.js` | **Discharge a patient** (main row, 0.5.0): pick from today's census, stops, the discharge with LightningStep's review and approval, then every step after it checked |
 | `src/tools/roi.js` | **ROI**: starts LightningStep's own Release of Information |
+| `src/tools/lucet-delegate.js` | **Lucet delegate form** (0.10.0): the patient picks what Lucet may share and types or draws a signature on a screen that covers LightningStep; Lucet's own PDF is filled, locked and saved to Scanned Documents (Consent) |
+| `src/shared/lucet-delegate-rules.js` | The Lucet form's field names, checks, Arkansas-Blue test and the PDF fill (tested with the real blank form) |
+| `assets/lucet-authorized-delegate-form-v022023.pdf` | Lucet's blank Authorized Delegate Form, v. 022023, from lucethealth.com (checked by SHA-256 before use) |
 | `src/tools/new-letter.js` | **New letter**: the SharePoint side (a fresh copy of the CrossHope letterhead in Word) |
 
 ## What each button reads and saves in LightningStep
@@ -66,6 +70,7 @@ office-manager/
 | Emergency contact | the chart page | `/contact/create/<inq>` |
 | Discharge a patient | census, admissions list, attendance after the date, notes and assessments after the date (`/dbstaffdoc/getnotes`, `/getassessments`), the chart's Primary insurance; after the save: the admissions list (date, type), the admission's Activity History (the update job), census, upcoming appointments | `/admission/<id>/edit` (Save, Approve change, the approval box, CONFIRM) |
 | ROI | census | `/consent/create/...` (LightningStep's unsigned ROI), then opens it |
+| Lucet delegate form | census, admissions list, the chart page, the active `/demographic/<id>/edit`, the Blue Cross Arkansas `/payor/<id>`, `/exdoc/index/<inq>/<client>/<ep>`; the blank form from GitHub; pdf-lib from jsDelivr (pinned by SRI) | `POST /exdoc/storemultiple` (the Scanned Documents page's own upload form: category Consent, EMR only), then the page is read back |
 
 Every save goes through `src/core/practice-mode.js`. With practice mode on (Help > Turn practice mode on, per browser), nothing is saved.
 

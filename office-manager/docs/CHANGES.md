@@ -1,5 +1,11 @@
 # Office Tools: changes
 
+## 0.10.0 (1 Jan 2027)
+- **Lucet delegate form** button. For a Blue Cross Arkansas patient who is here: Tamara checks the member's details (from LightningStep) and Part 2 (Absolute Authorizations), then hands the screen to the patient. The patient's screen covers LightningStep (the page behind is inert), explains the form, shows Lucet's Part 3 and Part 4 wording and Lucet's whole form on request, and takes a typed name or a drawn signature (finger, pen or mouse). A parent, guardian or power of attorney can sign instead (Part 5).
+- Save fills Lucet's own PDF (v. 022023, kept in assets/ and checked by SHA-256), places the signature in its box, prints a signing line (time, typed or drawn, who signed, the staff member), locks the form, uploads it to Scanned Documents (Consent, EMR only) and reads it back. Download a copy for Lucet or Absolute. Practice mode saves nothing.
+- Once the upload is sent, Save can't be pressed again (no duplicate if the check fails). Only Blue Cross Arkansas IDs are used; another state's Blue plan gets a warning.
+- Live tests on the demo patient: typed (member) saved and read back, drawn (representative) in practice mode, page lock, the form inside the patient screen, a second save the same day. Demo uploads marked Entered in Error. Fresh-eyes review: 2 must-fix and 4 should-fix items fixed.
+
 ## 0.9.0 (30 Dec 2026)
 - New patient: street, city, state and ZIP are required (5-digit ZIP, 2-letter state). A **Unity Living** button under Street fills 901 E 29th Ave, Pine Bluff, AR 71601. When the VOB has no address the screen says so, and adds a line when the prescreen says Unity Living housing.
 - Chart check: two new lines. **Address is on the chart** (the active demographics record: street, city, state, ZIP) and **Primary insurance has the subscriber address** (the Primary Subscriber block on the primary payer). Both are Missing when blank. Today's list is unchanged (it doesn't read them).

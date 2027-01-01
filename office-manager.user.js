@@ -1561,14 +1561,15 @@ async function pdfText(bytes, inflate) {
     var sigField = form.getField(d.signer === 'rep' ? LD_F.repSig : LD_F.memberSig);
     var rect = sigField.acroField.getWidgets()[0].getRectangle();
     var img = await doc.embedPng(d.sig.png);
-    // Fit the signature in the line's width, up to 34 points tall, sitting on the line (it may rise above the box).
-    var h = 34, w = img.width * (h / img.height);
-    if (w > rect.width - 4) { w = rect.width - 4; h = img.height * (w / img.width); }
-    p3.drawImage(img, { x: rect.x + 2, y: rect.y + 1, width: w, height: h });
+    // Fit the signature inside the signature box (Lucet's printed words sit just above and below it; seen in the
+    // first live test, 1 Jan 2027, a taller picture covered them): at most the box's height less 1 point each side.
+    var h = rect.height - 2, w = img.width * (h / img.height);
+    if (w > rect.width - 6) { w = rect.width - 6; h = img.height * (w / img.width); }
+    p3.drawImage(img, { x: rect.x + 3, y: rect.y + (rect.height - h) / 2, width: w, height: h });
     [LD_F.memberSig, LD_F.repSig].forEach(function (n) { try { form.removeField(form.getField(n)); } catch (e) {} });
     if (stamp) {
       var font = await doc.embedFont(PDFLib.StandardFonts.Helvetica);
-      p3.drawText(String(stamp).replace(/[^\x20-\x7E]/g, ' ').slice(0, 160), { x: 33, y: 28, size: 7, font: font, color: PDFLib.rgb(0.25, 0.25, 0.25) });
+      p3.drawText(String(stamp).replace(/[^\x20-\x7E]/g, ' ').slice(0, 160), { x: 33, y: 12, size: 7, font: font, color: PDFLib.rgb(0.25, 0.25, 0.25) });
     }
     form.updateFieldAppearances();
     form.flatten();

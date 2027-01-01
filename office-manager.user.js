@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         CrossHope Office Tools
 // @namespace    https://crosshopetreatment.com/office-tools
-// @version      0.9.0
-// @description  CrossHope office helpers for LightningStep: New patient (PHP, IOP or Outpatient, from the Teams VOB), Chart check, Insurance (a changed insurance), Verify insurance, Emergency contact, Today's list, Attendance (check in), Morning check (the last weekday's PHP and IOP list: absences and their reasons, notes, discharges), End of day report (the daily report for Abigail from LightningStep, in the Excel template, with the email ready), Discharge, ROI, New letter (CrossHope letterhead in Word) and Help. 0.6.3: three more excused reasons (Psychiatric or detox stay, Jail or lockup, Out of town (family visit)). 0.7.0: End of day report. 0.7.1: the report's email opens with the Cc line filled in. 0.8.0: Attendance's Not here clears a day someone was marked Present in group by mistake (unsigned note, not billed). 0.9.0: New patient needs an address (Unity Living button for clients moving into the house); Chart check flags a chart or primary insurance with no address.
+// @version      0.9.1
+// @description  CrossHope office helpers for LightningStep: New patient (PHP, IOP or Outpatient, from the Teams VOB), Chart check, Insurance (a changed insurance), Verify insurance, Emergency contact, Today's list, Attendance (check in), Morning check (the last weekday's PHP and IOP list: absences and their reasons, notes, discharges), End of day report (the daily report for Abigail from LightningStep, in the Excel template, with the email ready), Discharge, ROI, New letter (CrossHope letterhead in Word) and Help. 0.6.3: three more excused reasons (Psychiatric or detox stay, Jail or lockup, Out of town (family visit)). 0.7.0: End of day report. 0.7.1: the report's email opens with the Cc line filled in. 0.8.0: Attendance's Not here clears a day someone was marked Present in group by mistake (unsigned note, not billed). 0.9.0: New patient needs an address (Unity Living button for clients moving into the house); Chart check flags a chart or primary insurance with no address. 0.9.1: the day after Thanksgiving counts as an open day.
 // @author       CrossHope
 // @match        https://chtc.lightningstep.com/*
 // @match        https://restaurabh.sharepoint.com/sites/RestauraBH/*
@@ -28,7 +28,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.9.0';
+  var VERSION = '0.9.1';
   // Written into LightningStep notes so the record shows which tool made the entry.
   var TOOL = 'Office Tools';
 
@@ -989,14 +989,15 @@
   var mcAbsence = function (text) { var m = attStrip(text).match(MC_ABS_RE); return m ? { mark: /^un/i.test(m[1]) ? 3 : 2, reason: m[2] ? m[2].trim() : '' } : null; };
   var mcAbsenceText = function (mark, reason) { var b = MC_ABS[mark] || '', r = mcCleanReason(reason); return b && r ? b + ' Reason: ' + r + '.' : b; };
   // 0.6.2: the days the clinic is closed, the same list as Abigail's dashboard (Mendy's pick, 16 Dec 2026): New Year's
-  // Day, Memorial Day, July 4, Labor Day, Thanksgiving and the day after, Christmas Eve (weekdays only) and Christmas. A
+  // Day, Memorial Day, July 4, Labor Day, Thanksgiving (the day after is open), Christmas Eve (weekdays only) and Christmas. A
   // Saturday holiday is kept the Friday before, a Sunday one the Monday after.
   function mcHolidays(y) {
     var nth = function (mo, dow, n) { if (n > 0) { var f = new Date(Date.UTC(y, mo, 1)); return new Date(Date.UTC(y, mo, 1 + (dow - f.getUTCDay() + 7) % 7 + 7 * (n - 1))); } var l = new Date(Date.UTC(y, mo + 1, 0)); return new Date(Date.UTC(y, mo, l.getUTCDate() - (l.getUTCDay() - dow + 7) % 7)); };
     var kept = function (d) { var w = d.getUTCDay(); if (w === 6) d.setUTCDate(d.getUTCDate() - 1); if (w === 0) d.setUTCDate(d.getUTCDate() + 1); return d; };
     var iso = function (d) { return d.toISOString().slice(0, 10); };
     var L = {}; L[iso(kept(new Date(Date.UTC(y, 0, 1))))] = 'New Year\'s Day'; L[iso(nth(4, 1, -1))] = 'Memorial Day'; L[iso(kept(new Date(Date.UTC(y, 6, 4))))] = 'Independence Day'; L[iso(nth(8, 1, 1))] = 'Labor Day';
-    var tg = nth(10, 4, 4); L[iso(tg)] = 'Thanksgiving'; L[iso(new Date(tg.getTime() + 864e5))] = 'the day after Thanksgiving';
+    // 1 Jan 2027: the day after Thanksgiving is open (Mendy, 24 Dec 2026: 11/27/2026 had groups), same as C.A. Tools 2.10.0.
+    var tg = nth(10, 4, 4); L[iso(tg)] = 'Thanksgiving';
     // Mendy, 17 Dec 2026: Christmas on a Saturday is kept Friday the 24th and Christmas Eve moves to Thursday the 23rd.
     var ce = new Date(Date.UTC(y, 11, 24)); if (new Date(Date.UTC(y, 11, 25)).getUTCDay() === 6) L[iso(new Date(Date.UTC(y, 11, 23)))] = 'Christmas Eve'; else if (ce.getUTCDay() > 0 && ce.getUTCDay() < 6) L[iso(ce)] = 'Christmas Eve';
     L[iso(kept(new Date(Date.UTC(y, 11, 25))))] = 'Christmas';

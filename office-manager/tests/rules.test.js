@@ -303,7 +303,8 @@ test('Morning check 0.6.2 (review): who fixes what, unread notes, closed days, t
   s = S({ mark: 3 }, { signed: false, empty: false, text: abs('unexcused') }); assert.strictEqual(s.canReason, true); assert.strictEqual(s.level, 'you');
   // closed days
   assert.strictEqual(T.mcHoliday('2026-11-26'), 'Thanksgiving'); assert.strictEqual(T.mcHoliday('2026-07-03'), 'Independence Day'); assert.strictEqual(T.mcHoliday('2026-12-16'), '');
-  assert.strictEqual(T.mcPrevWeekday('2026-11-30'), '2026-11-25'); // Monday after Thanksgiving: Wednesday
+  assert.strictEqual(T.mcPrevWeekday('2026-11-30'), '2026-11-27'); // Monday after Thanksgiving: the Friday after is open
+  assert.strictEqual(T.mcHoliday('2026-11-27'), ''); assert.strictEqual(T.mcHoliday('2027-01-01'), 'New Year\'s Day');
   assert.strictEqual(T.mcPrevWeekday('2026-12-28'), '2026-12-23'); // Christmas Eve and Christmas skipped
   assert.strictEqual(T.mcHoliday('2027-12-23'), 'Christmas Eve'); assert.strictEqual(T.mcHoliday('2027-12-24'), 'Christmas'); // Christmas on a Saturday
   assert.strictEqual(T.mcPrevWeekday('2027-12-27'), '2027-12-22');

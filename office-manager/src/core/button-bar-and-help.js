@@ -7,7 +7,7 @@
 
   // Never print the buttons or the boxes.
   var st = document.createElement('style');
-  st.textContent = '@media print{#chot-bar,#chot-np,#chot-dc,#chot-roi,#chot-check,#chot-ins,#chot-ver,#chot-ecn,#chot-today,#chot-att,#chot-mc,#chot-eod,#chot-help,#chot-practice-banner{display:none!important}}';
+  st.textContent = '@media print{#chot-bar,#chot-np,#chot-dc,#chot-roi,#chot-ldf,#chot-ldf-pt,#chot-check,#chot-ins,#chot-ver,#chot-ecn,#chot-today,#chot-att,#chot-mc,#chot-eod,#chot-help,#chot-practice-banner{display:none!important}}';
   document.head.appendChild(st);
 
   // The button bar sits at the bottom LEFT (LS Forms uses the bottom right).
@@ -53,6 +53,8 @@
     bar.appendChild(mk('chot-ecn-btn', 'Emergency contact', '#c2410c', function () { ECN.open(); }));
   }
   bar.appendChild(mk('chot-roi-btn', 'ROI', '#4338ca', function () { openRoi(); }));
+  // 0.10.0: Lucet's Authorized Delegate Form, signed on screen by the patient (typed or drawn), saved to Scanned Documents.
+  bar.appendChild(mk('chot-ldf-btn', 'Lucet delegate form', '#be185d', function () { LDF.open(); }));
   bar.appendChild(mk('chot-letter-btn', 'New letter', '#1e3a8a', function () {
     // Opens a fresh copy of the CrossHope letterhead in Word for the web.
     window.open('https://restaurabh.sharepoint.com/sites/RestauraBH/Shared%20Documents/Forms/AllItems.aspx?chotletter=1' + (practiceOn() ? '&chotpractice=1' : '') + '&id=' + encodeURIComponent('/sites/RestauraBH/Shared Documents/Arkansas Clinic/CrossHope Letters'), '_blank');
@@ -82,6 +84,7 @@
       ['Verify insurance', 'verify', 'When the VOB is done, marks an insurance Verified with the date, the rep and the call reference. Open the chart first.'],
       ['Emergency contact', 'contact', 'Adds an emergency contact to the chart: the name, the relationship and the phone. Open the chart first.'],
       ['Discharge a patient', 'discharge', 'Discharges a patient who has left. Type the name and pick the patient (on a chart, that patient is picked for you). You pick why and when. First it stops if attendance or a note is dated after that day. It goes through every LightningStep step, then checks each one: the admission says Discharged with that date and type, LightningStep finished updating, the census dropped them, and nothing is left on the calendar.'],
+      ['Lucet delegate form', 'lucetDelegate', 'For a Blue Cross patient who is here. Pick the patient (on a chart, that patient is picked). Check the details from LightningStep, then click Hand the screen to the patient. The patient picks what Lucet can share and types their name or draws a signature. Then click Save to the chart: Lucet\'s own form, filled in and signed, goes into Scanned Documents under Consent. Download a copy to send to Lucet or Absolute.'],
       ['ROI', 'roi', 'Starts a Release of Information for a patient. You fill in who it goes to and get it signed.'],
       ['New letter', 'newLetter', 'Opens a new letter on CrossHope letterhead in Word. If SharePoint shows "Something went wrong" the first time, close that tab and click New letter again.'],
       ['Practice mode', 'practice', 'Lets you try the buttons. They save nothing while it is on.']
@@ -109,7 +112,7 @@
     pb.textContent = on ? 'Turn practice mode off' : 'Turn practice mode on';
     pb.style.cssText = 'margin-top:6px;padding:7px 12px;border-radius:8px;border:0;background:#475569;color:#fff;font-weight:600;cursor:pointer';
     pb.onclick = function () {
-      if (NP.busy() || DCH.busy() || INS.busy() || VER.busy() || ECN.busy() || ATT.busy() || MC.busy() || EOD.busy()) { alert('Still working. Please wait until it finishes.'); return; }
+      if (NP.busy() || DCH.busy() || INS.busy() || VER.busy() || LDF.busy() || ECN.busy() || ATT.busy() || MC.busy() || EOD.busy()) { alert('Still working. Please wait until it finishes.'); return; }
       if (!confirm(on ? 'Turn practice mode OFF? After this the buttons save to LightningStep for real.' : 'Turn practice mode ON? The Office Tools buttons will save nothing until you turn it off.')) return;
       try { if (on) localStorage.removeItem(PRACTICE_KEY); else localStorage.setItem(PRACTICE_KEY, '1'); } catch (e) { alert('Practice mode could not be changed on this computer. Tell Mendy.'); return; }
       location.reload();

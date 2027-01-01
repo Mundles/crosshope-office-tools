@@ -29,6 +29,7 @@ const PARTS = [
   'shared/morning-check-rules.js',
   'shared/daily-report-rules.js',
   'shared/pdf-reader.js',
+  'shared/lucet-delegate-rules.js',
   // the New letter button's SharePoint side (runs on restaurabh.sharepoint.com)
   'tools/new-letter.js',
   // LightningStep: the button bar and Help, then one part per button
@@ -37,6 +38,7 @@ const PARTS = [
   'core/drafts.js',
   'core/copy-button.js',
   'tools/roi.js',
+  'tools/lucet-delegate.js',
   'tools/new-patient.js',
   'tools/discharge.js',
   'tools/chart-check.js',

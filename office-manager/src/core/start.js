@@ -19,6 +19,7 @@
         attNameKey: attNameKey, attShort: attShort, attProgram: attProgram, parseEnrolledRows: parseEnrolledRows, parseAttendedRows: parseAttendedRows, pickSessions: pickSessions, parseSessionRoster: parseSessionRoster, joinAttendance: joinAttendance, admissionStartedAfter: admissionStartedAfter, ATT_PROGRAMS: ATT_PROGRAMS,
         DR_PAYORS: DR_PAYORS, drBucket: drBucket, drIsTest: drIsTest, drFirstLast: drFirstLast, drStaffFirst: drStaffFirst, drIsTrish: drIsTrish, drService: drService, drSkipDoc: drSkipDoc, drIsVisit: drIsVisit, drPayorChanged: drPayorChanged, drAssessed: drAssessed, drDcReason: drDcReason, drAbsReason: drAbsReason,
         drSerial: drSerial, drFileName: drFileName, drSubject: drSubject, drMailBody: drMailBody, drComposeUrl: drComposeUrl, drMailto: drMailto, drLayout: drLayout, drSheet1: drSheet1, drSheet2: drSheet2, drWorkbook: drWorkbook, drCrc: drCrc, DR_TO: DR_TO, DR_CC: DR_CC,
+        LD_F: LD_F, LD_SHARE: LD_SHARE, LD_DELEGATE: LD_DELEGATE, LD_BLANK_SHA256: LD_BLANK_SHA256, LD_BLANK_PATH: LD_BLANK_PATH, ldDate: ldDate, ldMissing: ldMissing, ldFieldValues: ldFieldValues, ldFileName: ldFileName, ldFill: ldFill, ldSha256: ldSha256,
         practiceOn: practiceOn, guard: guard, isWrite: isWrite, savesWhenOpened: savesWhenOpened, fieldNames: fieldNames, chotFetch: chotFetch, press: press, guardOpen: guardOpen
       };
     }

@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         CrossHope Office Tools
 // @namespace    https://crosshopetreatment.com/office-tools
-// @version      0.9.0
-// @description  CrossHope office helpers for LightningStep: New patient (PHP, IOP or Outpatient, from the Teams VOB), Chart check, Insurance (a changed insurance), Verify insurance, Emergency contact, Today's list, Attendance (check in), Morning check (the last weekday's PHP and IOP list: absences and their reasons, notes, discharges), End of day report (the daily report for Abigail from LightningStep, in the Excel template, with the email ready), Discharge, ROI, New letter (CrossHope letterhead in Word) and Help. 0.6.3: three more excused reasons (Psychiatric or detox stay, Jail or lockup, Out of town (family visit)). 0.7.0: End of day report. 0.7.1: the report's email opens with the Cc line filled in. 0.8.0: Attendance's Not here clears a day someone was marked Present in group by mistake (unsigned note, not billed). 0.9.0: New patient needs an address (Unity Living button for clients moving into the house); Chart check flags a chart or primary insurance with no address.
+// @version      0.10.0
+// @description  CrossHope office helpers for LightningStep: New patient (PHP, IOP or Outpatient, from the Teams VOB), Chart check, Insurance (a changed insurance), Verify insurance, Emergency contact, Today's list, Attendance (check in), Morning check (the last weekday's PHP and IOP list: absences and their reasons, notes, discharges), End of day report (the daily report for Abigail from LightningStep, in the Excel template, with the email ready), Discharge, ROI, Lucet delegate form, New letter (CrossHope letterhead in Word) and Help. 0.6.3: three more excused reasons (Psychiatric or detox stay, Jail or lockup, Out of town (family visit)). 0.7.0: End of day report. 0.7.1: the report's email opens with the Cc line filled in. 0.8.0: Attendance's Not here clears a day someone was marked Present in group by mistake (unsigned note, not billed). 0.9.0: New patient needs an address (Unity Living button for clients moving into the house); Chart check flags a chart or primary insurance with no address. 0.10.0: Lucet delegate form (the patient types or draws a signature on screen; Lucet's own PDF is filled and saved to Scanned Documents).
 // @author       CrossHope
 // @match        https://chtc.lightningstep.com/*
 // @match        https://restaurabh.sharepoint.com/sites/RestauraBH/*
@@ -28,7 +28,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.9.0';
+  var VERSION = '0.10.0';
   // Written into LightningStep notes so the record shows which tool made the entry.
   var TOOL = 'Office Tools';
 
@@ -1451,6 +1451,129 @@ async function pdfText(bytes, inflate) {
   });
 }
 
+  // ---------- Lucet Authorized Delegate Form: the rules (0.10.0, 1 Jan 2027) ----------
+  // Mendy, 1 Jan 2027: build Lucet's delegate form into Tamara's buttons so a patient in front of her can sign it
+  // fast, by typing or drawing a signature. Lucet's form (v. 022023) is a fillable PDF; the blank copy is kept in
+  // this repo (office-manager/assets/) and checked against LD_BLANK_SHA256 before it is used, so the file that
+  // gets filled is always Lucet's own, unchanged. Field names were read from the PDF with pdf-lib on 1 Jan 2027.
+  // Nothing here needs a page: the node tests fill a real copy of the form with made-up data.
+  var LD_VERSION = '022023';
+  var LD_BLANK_PATH = 'office-manager/assets/lucet-authorized-delegate-form-v022023.pdf';
+  var LD_BLANK_SHA256 = 'cdc2bdfd990f84238c70d5c1ea069815ee22da68b3f8ab534d6468edb75e58d4';
+  // pdf-lib 1.17.1 from jsDelivr, pinned by its sha384 (checked 1 Jan 2027 against the npm package).
+  var LD_PDFLIB_URL = 'https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js';
+  var LD_PDFLIB_SRI = 'sha384-weMABwrltA6jWR8DDe9Jp5blk+tZQh7ugpCsF3JwSA53WZM9/14PjS5LAJNHNjAI';
+  // Part 2, the organization: Absolute Authorizations, who handle CrossHope's authorizations from 1 Jan 2027.
+  // Phone from Brian Neumann's email signature. Their street address wasn't published (1 Jan 2027): Tamara can type
+  // it in the box; ask Absolute for it and put it here.
+  var LD_DELEGATE = { name: 'Absolute Authorizations LLC', address: '', cityStateZip: 'Orangeburg, NY', phone: '929-605-5801' };
+  // The PDF's own field names (pdf-lib, 1 Jan 2027). Part 3's first two boxes share one long name.
+  var LD_F = {
+    memberName: 'Name of Member as shown on ID card', memberDob: 'Member Date of Birth', address: 'Address', cityStateZip: 'City State Zip', memberId: 'Member ID number as shown on ID card',
+    orgName: 'Organizations Name', orgAddress: 'Address_4', orgCity: 'City State Zip_4', orgPhone: 'Phone Number_3',
+    shareIncluding: 'All information about eligibility enrollment plan benefits claims correspondence to or from Lucet and prior',
+    shareExcluding: 'All information about eligibility enrollment plan benefits claims correspondence to or from Lucet and prior_2',
+    shareSpecific: 'Only specific information', specificText: 'undefined',
+    memberSig: 'Member Signature', memberDate: 'Todays Date MMDDYYYY',
+    repName: 'Print Name of Personal Representative', repSig: 'Personal Representative Signature', repDate: 'Todays Date MMDDYYYY_2', repRelation: 'Relationship to Member'
+  };
+  // Part 3, in Lucet's words (shown to the patient before they pick). Only one may be picked.
+  var LD_SHARE = [
+    { key: 'including', label: 'Share everything, INCLUDING alcohol and drug use information', text: 'All information about eligibility, enrollment, plan benefits, claims, correspondence to or from Lucet and prior authorization or determinations for services provided by any physician or hospital, INCLUDING alcohol and substance use information.' },
+    { key: 'excluding', label: 'Share everything, but NOT alcohol and drug use information', text: 'All information about eligibility, enrollment, plan benefits, claims, correspondence to or from Lucet and prior authorization or determinations for services provided by any physician or hospital, EXCLUDING alcohol and substance use information.' },
+    { key: 'specific', label: 'Share only what I write here', text: 'Only specific information (written in by the member).' }
+  ];
+  // Part 4 in Lucet's words: the patient reads this above the signature.
+  var LD_SIGN_TEXT = 'By signing here, you give Lucet permission to share any of your personal information that is protected by federal or state law with the authorized delegate(s) named in Part 2 of this form. You understand that this personal information may include detailed medical information about you, including information about substance abuse and mental health conditions if you have approved it in Part 3 of this form. That information does not include psychotherapy notes, HIV information, or genetic information. This authorization is valid for one year unless otherwise specified or revoked. You may change your decision about sharing your information at any time.';
+
+  // MM/DD/YYYY from YYYY-MM-DD, MM/DD/YYYY or M/D/YY. '' when it isn't a date.
+  function ldDate(s) {
+    s = String(s == null ? '' : s).trim();
+    var m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+    if (m) return ('0' + m[2]).slice(-2) + '/' + ('0' + m[3]).slice(-2) + '/' + m[1];
+    m = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2}|\d{4})$/);
+    if (m) { var y = m[3].length === 2 ? (Number(m[3]) > 30 ? '19' : '20') + m[3] : m[3]; return ('0' + m[1]).slice(-2) + '/' + ('0' + m[2]).slice(-2) + '/' + y; }
+    return '';
+  }
+  // What must be filled in before the patient signs (staff side), and before saving (patient side).
+  // d: { memberName, memberDob, address, cityStateZip, memberId, org:{name,address,cityStateZip,phone},
+  //      share:'including'|'excluding'|'specific', specificText, signer:'member'|'rep', repName, repRelation,
+  //      sig:{ kind:'typed'|'drawn', typedName, png } }
+  function ldMissing(d, stage) {
+    var miss = [], has = function (v) { return /\S/.test(String(v == null ? '' : v)); };
+    d = d || {};
+    if (!has(d.memberName)) miss.push('the member\'s name');
+    if (!ldDate(d.memberDob)) miss.push('the date of birth');
+    if (!has(d.memberId)) miss.push('the member ID');
+    var o = d.org || {};
+    if (!has(o.name)) miss.push('the delegate\'s name (Part 2)');
+    if (stage === 'sign') {
+      if (['including', 'excluding', 'specific'].indexOf(d.share) < 0) miss.push('what to share (Part 3)');
+      if (d.share === 'specific' && !has(d.specificText)) miss.push('what to share, written in');
+      if (d.signer === 'rep' && (!has(d.repName) || !has(d.repRelation))) miss.push('the representative\'s name and relationship');
+      var s = d.sig || {};
+      if (!(s.png && s.png.length)) miss.push('a signature');
+      if (s.kind === 'typed' && !has(s.typedName)) miss.push('the typed name');
+    }
+    return miss;
+  }
+  // The text fields and the one checkbox to fill, by the PDF's own names.
+  function ldFieldValues(d, todayUs) {
+    var o = d.org || {}, t = {};
+    t[LD_F.memberName] = String(d.memberName || '').trim();
+    t[LD_F.memberDob] = ldDate(d.memberDob);
+    t[LD_F.address] = String(d.address || '').trim();
+    t[LD_F.cityStateZip] = String(d.cityStateZip || '').trim();
+    t[LD_F.memberId] = String(d.memberId || '').trim();
+    t[LD_F.orgName] = String(o.name || '').trim();
+    t[LD_F.orgAddress] = String(o.address || '').trim();
+    t[LD_F.orgCity] = String(o.cityStateZip || '').trim();
+    t[LD_F.orgPhone] = String(o.phone || '').trim();
+    if (d.share === 'specific') t[LD_F.specificText] = String(d.specificText || '').trim();
+    if (d.signer === 'rep') { t[LD_F.repName] = String(d.repName || '').trim(); t[LD_F.repRelation] = String(d.repRelation || '').trim(); t[LD_F.repDate] = todayUs; }
+    else t[LD_F.memberDate] = todayUs;
+    var box = d.share === 'including' ? LD_F.shareIncluding : d.share === 'excluding' ? LD_F.shareExcluding : d.share === 'specific' ? LD_F.shareSpecific : '';
+    return { text: t, check: box };
+  }
+  // The file name in the chart: "Lucet Authorized Delegate Form - First L - MM-DD-YYYY.pdf" (first name and last
+  // initial only, so the name in the Scanned Documents list doesn't spell out the whole name).
+  function ldFileName(memberName, todayUs) {
+    var parts = String(memberName || '').replace(/,/g, ' ').trim().split(/\s+/).filter(Boolean);
+    var first = parts[0] || 'Patient', lastI = parts.length > 1 ? parts[parts.length - 1].charAt(0).toUpperCase() : '';
+    return ('Lucet Authorized Delegate Form - ' + first + (lastI ? ' ' + lastI : '') + ' - ' + String(todayUs || '').replace(/\//g, '-') + '.pdf').replace(/[^A-Za-z0-9 ._-]/g, '');
+  }
+  // Fills Lucet's PDF. PDFLib: the pdf-lib module. blank: the blank form's bytes (Uint8Array). d: as in ldMissing.
+  // stamp: one line of signing details printed small at the foot of page 3 (who, when, how).
+  // Signature fields can't hold a picture in pdf-lib, so the picture is drawn on the page where the field sits
+  // and both signature fields are removed; then the form is flattened so the filled copy can't be changed.
+  async function ldFill(PDFLib, blank, d, todayUs, stamp) {
+    var doc = await PDFLib.PDFDocument.load(blank);
+    var form = doc.getForm(), v = ldFieldValues(d, todayUs);
+    Object.keys(v.text).forEach(function (k) { if (v.text[k]) form.getTextField(k).setText(v.text[k]); });
+    if (v.check) form.getCheckBox(v.check).check();
+    var pages = doc.getPages(), p3 = pages[2];
+    var sigField = form.getField(d.signer === 'rep' ? LD_F.repSig : LD_F.memberSig);
+    var rect = sigField.acroField.getWidgets()[0].getRectangle();
+    var img = await doc.embedPng(d.sig.png);
+    // Fit the signature in the line's width, up to 34 points tall, sitting on the line (it may rise above the box).
+    var h = 34, w = img.width * (h / img.height);
+    if (w > rect.width - 4) { w = rect.width - 4; h = img.height * (w / img.width); }
+    p3.drawImage(img, { x: rect.x + 2, y: rect.y + 1, width: w, height: h });
+    [LD_F.memberSig, LD_F.repSig].forEach(function (n) { try { form.removeField(form.getField(n)); } catch (e) {} });
+    if (stamp) {
+      var font = await doc.embedFont(PDFLib.StandardFonts.Helvetica);
+      p3.drawText(String(stamp).replace(/[^\x20-\x7E]/g, ' ').slice(0, 160), { x: 33, y: 28, size: 7, font: font, color: PDFLib.rgb(0.25, 0.25, 0.25) });
+    }
+    form.updateFieldAppearances();
+    form.flatten();
+    return await doc.save();
+  }
+  // Hex SHA-256 of bytes, with the page's own crypto (node 18+ has it too).
+  async function ldSha256(bytes) {
+    var c = (typeof crypto !== 'undefined' && crypto.subtle) ? crypto : require('crypto').webcrypto;
+    var h = await c.subtle.digest('SHA-256', bytes);
+    return Array.prototype.map.call(new Uint8Array(h), function (b) { return ('0' + b.toString(16)).slice(-2); }).join('');
+  }
   // ---------- New letter, part 2 (SharePoint) ----------
   // Runs on SharePoint only when the LightningStep button opened it
   // (?chotletter=1). Copies the letterhead template into CrossHope Letters with
@@ -1514,7 +1637,7 @@ async function pdfText(bytes, inflate) {
 
   // Never print the buttons or the boxes.
   var st = document.createElement('style');
-  st.textContent = '@media print{#chot-bar,#chot-np,#chot-dc,#chot-roi,#chot-check,#chot-ins,#chot-ver,#chot-ecn,#chot-today,#chot-att,#chot-mc,#chot-eod,#chot-help,#chot-practice-banner{display:none!important}}';
+  st.textContent = '@media print{#chot-bar,#chot-np,#chot-dc,#chot-roi,#chot-ldf,#chot-ldf-pt,#chot-check,#chot-ins,#chot-ver,#chot-ecn,#chot-today,#chot-att,#chot-mc,#chot-eod,#chot-help,#chot-practice-banner{display:none!important}}';
   document.head.appendChild(st);
 
   // The button bar sits at the bottom LEFT (LS Forms uses the bottom right).
@@ -1560,6 +1683,8 @@ async function pdfText(bytes, inflate) {
     bar.appendChild(mk('chot-ecn-btn', 'Emergency contact', '#c2410c', function () { ECN.open(); }));
   }
   bar.appendChild(mk('chot-roi-btn', 'ROI', '#4338ca', function () { openRoi(); }));
+  // 0.10.0: Lucet's Authorized Delegate Form, signed on screen by the patient (typed or drawn), saved to Scanned Documents.
+  bar.appendChild(mk('chot-ldf-btn', 'Lucet delegate form', '#be185d', function () { LDF.open(); }));
   bar.appendChild(mk('chot-letter-btn', 'New letter', '#1e3a8a', function () {
     // Opens a fresh copy of the CrossHope letterhead in Word for the web.
     window.open('https://restaurabh.sharepoint.com/sites/RestauraBH/Shared%20Documents/Forms/AllItems.aspx?chotletter=1' + (practiceOn() ? '&chotpractice=1' : '') + '&id=' + encodeURIComponent('/sites/RestauraBH/Shared Documents/Arkansas Clinic/CrossHope Letters'), '_blank');
@@ -1589,6 +1714,7 @@ async function pdfText(bytes, inflate) {
       ['Verify insurance', 'verify', 'When the VOB is done, marks an insurance Verified with the date, the rep and the call reference. Open the chart first.'],
       ['Emergency contact', 'contact', 'Adds an emergency contact to the chart: the name, the relationship and the phone. Open the chart first.'],
       ['Discharge a patient', 'discharge', 'Discharges a patient who has left. Type the name and pick the patient (on a chart, that patient is picked for you). You pick why and when. First it stops if attendance or a note is dated after that day. It goes through every LightningStep step, then checks each one: the admission says Discharged with that date and type, LightningStep finished updating, the census dropped them, and nothing is left on the calendar.'],
+      ['Lucet delegate form', 'lucetDelegate', 'For a Blue Cross patient who is here. Pick the patient (on a chart, that patient is picked). Check the details from LightningStep, then click Hand the screen to the patient. The patient picks what Lucet can share and types their name or draws a signature. Then click Save to the chart: Lucet\'s own form, filled in and signed, goes into Scanned Documents under Consent. Download a copy to send to Lucet or Absolute.'],
       ['ROI', 'roi', 'Starts a Release of Information for a patient. You fill in who it goes to and get it signed.'],
       ['New letter', 'newLetter', 'Opens a new letter on CrossHope letterhead in Word. If SharePoint shows "Something went wrong" the first time, close that tab and click New letter again.'],
       ['Practice mode', 'practice', 'Lets you try the buttons. They save nothing while it is on.']
@@ -1616,7 +1742,7 @@ async function pdfText(bytes, inflate) {
     pb.textContent = on ? 'Turn practice mode off' : 'Turn practice mode on';
     pb.style.cssText = 'margin-top:6px;padding:7px 12px;border-radius:8px;border:0;background:#475569;color:#fff;font-weight:600;cursor:pointer';
     pb.onclick = function () {
-      if (NP.busy() || DCH.busy() || INS.busy() || VER.busy() || ECN.busy() || ATT.busy() || MC.busy() || EOD.busy()) { alert('Still working. Please wait until it finishes.'); return; }
+      if (NP.busy() || DCH.busy() || INS.busy() || VER.busy() || LDF.busy() || ECN.busy() || ATT.busy() || MC.busy() || EOD.busy()) { alert('Still working. Please wait until it finishes.'); return; }
       if (!confirm(on ? 'Turn practice mode OFF? After this the buttons save to LightningStep for real.' : 'Turn practice mode ON? The Office Tools buttons will save nothing until you turn it off.')) return;
       try { if (on) localStorage.removeItem(PRACTICE_KEY); else localStorage.setItem(PRACTICE_KEY, '1'); } catch (e) { alert('Practice mode could not be changed on this computer. Tell Mendy.'); return; }
       location.reload();
@@ -1946,6 +2072,410 @@ async function pdfText(bytes, inflate) {
     }
   }
 
+// ---------- Lucet delegate form (0.10.0, 1 Jan 2027) ----------
+// For a BCBS Arkansas (Lucet) patient in front of Tamara. Three screens in one box:
+//   1. Tamara: pick the patient (on a chart, that patient). The member's name, date of birth, address and the
+//      Blue Cross member ID come from LightningStep; Part 2 is Absolute Authorizations. She checks them.
+//   2. The patient (the screen covers everything else): reads what it does, picks what Lucet may share (Part 3),
+//      then types their name or draws a signature. A representative can sign instead (Part 5).
+//   3. Tamara: Save to the chart. Lucet's own PDF is filled, signed and locked, then uploaded to the chart's
+//      Scanned Documents (category Consent, EMR only) and read back. She can download a copy for Lucet or Absolute.
+// The signature lives only in this box until the save; closing the box or the page throws it away.
+// Saves: POST /exdoc/storemultiple (the Scanned Documents page's own "multiple upload" form). Reads: the census,
+// the admissions list, the chart page, the active demographics record, the Blue Cross payer's page, the Scanned
+// Documents page. Every save goes through chotFetch (practice mode).
+var LDF = (function () {
+  var esc = function (s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); };
+  var strip = function (s) { return String(s == null ? '' : s).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim(); };
+  var state = { running: false, dirty: false };
+  var BLUE = /blue ?cross|bcbs|\bblue\b|health advantage|octave|arhome|lucet|blueadvantage/i;
+  // Where the blank form comes from: GitHub main (tests can point this at a branch commit).
+  var assetBase = function () { return window.__chotAssetBase || 'https://raw.githubusercontent.com/Mundles/crosshope-office-tools/main/'; };
+  var tok = function () { return (document.querySelector('meta[name="csrf-token"]') || {}).content || ''; };
+
+  function nowCentral() {
+    var p = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Chicago', year: 'numeric', month: '2-digit', day: '2-digit', hour: 'numeric', minute: '2-digit', hour12: true }).formatToParts(new Date());
+    var g = function (t) { return (p.find(function (x) { return x.type === t; }) || {}).value || ''; };
+    return { us: g('month') + '/' + g('day') + '/' + g('year'), time: g('hour') + ':' + g('minute') + ' ' + g('dayPeriod').toUpperCase() + ' CT' };
+  }
+  // The signed-in person's name from LightningStep's top bar (for the signing line). '' when it can't be found.
+  function staffName() {
+    var sels = ['.user-name', '.username', '#username', '.profile-name', '.navbar .dropdown-toggle .name', 'header [class*="user"] span'];
+    for (var i = 0; i < sels.length; i++) { var e = document.querySelector(sels[i]); var t = e && strip(e.textContent); if (t && t.length < 60 && /^[A-Za-z .'-]+$/.test(t)) return t; }
+    var hits = [].filter.call(document.querySelectorAll('header *, nav *, .topbar *, .navbar *'), function (e) { return e.children.length === 0 && /^[A-Z][a-z]+ [A-Z][A-Za-z'-]+$/.test(strip(e.textContent)); });
+    return hits.length ? strip(hits[0].textContent) : '';
+  }
+
+  // ---- reads ----
+  async function getText(url) {
+    var res = await chotFetch(url, { credentials: 'same-origin', headers: { 'X-Requested-With': 'XMLHttpRequest' } });
+    if (!res.ok) throw new Error('read ' + res.status);
+    return { url: String(res.url || ''), html: await res.text() };
+  }
+  // The values on the chart's ACTIVE demographics record (street, city, state, ZIP). Same pages as Chart check.
+  async function readAddressValues(clientId, chartHtml) {
+    var ids = uniq((chartHtml.match(/\/demographic\/(\d+)\/edit/g) || []).map(function (x) { return x.match(/\d+/)[0]; })).sort(function (a, b) { return b - a; }).slice(0, 8);
+    var first = null;
+    for (var i = 0; i < ids.length; i++) {
+      try {
+        var r = await getText('/demographic/' + ids[i] + '/edit');
+        if (r.url.indexOf('/demographic/' + ids[i]) < 0) continue;
+        var html = pageHtml(r.html), a = tagById(html, 'input', 'address');
+        if (!a) continue;
+        var c = tagById(html, 'input', 'city'), z = tagById(html, 'input', 'zip'), st = tagById(html, 'select', 'usstate'), act = tagById(html, 'input', 'isactive', 'checkbox');
+        var v = { street: String(a.attrs.value || '').trim(), city: c ? String(c.attrs.value || '').trim() : '', state: st ? selectedValue(html, st) : '', zip: z ? String(z.attrs.value || '').trim() : '' };
+        if (act && 'checked' in act.attrs) return v;
+        if (!first) first = v;
+      } catch (e) {}
+    }
+    return ids.length === 1 ? first : (first || null);
+  }
+  // The Blue Cross (Lucet) member ID: the active Blue Cross payer on the chart, Primary first, from its own page.
+  async function readMemberId(chartHtml) {
+    var rows = parsePayerRows(chartHtml) || [];
+    var blue = rows.filter(function (r) { return r.active !== false && BLUE.test(r.name); }).sort(function (a, b) { return (b.primary ? 1 : 0) - (a.primary ? 1 : 0); })[0];
+    if (!blue) return { id: '', payer: '' };
+    try {
+      var r = await getText('/payor/' + encodeURIComponent(blue.id));
+      var m = r.url.indexOf('/payor/' + blue.id) > -1 ? tagById(pageHtml(r.html), 'input', 'memberidnumber') : null;
+      return { id: m ? String(m.attrs.value || '').trim() : '', payer: blue.name };
+    } catch (e) { return { id: '', payer: blue.name }; }
+  }
+  async function loadPatient(row) {
+    var d = { clientId: row.c, inquiryId: row.i, memberName: row.n, memberDob: row.dob || '', address: '', cityStateZip: '', memberId: '', payer: '', episodeId: '' };
+    try {
+      var adm = await DCH.post('/admission/getadmissionsdatatable', { inquiry_id: row.i, client_id: row.c, profile: 'client', draw: 1 });
+      var open = adm && Array.isArray(adm.data) ? adm.data.filter(function (a) { return /admitted/i.test(strip(a.status)); })[0] : null;
+      var ep = open ? strip(open.episode_id) : '';
+      d.episodeId = /^\d+$/.test(ep) ? ep : '';
+    } catch (e) {}
+    var chart = await getText('/client/index/' + encodeURIComponent(row.c) + '?section=finance');
+    if (chart.url.indexOf('/client/index/' + row.c) < 0) throw new Error('chart');
+    var addr = await readAddressValues(row.c, chart.html);
+    if (addr) { d.address = addr.street; d.cityStateZip = [addr.city, [addr.state, addr.zip].filter(Boolean).join(' ')].filter(Boolean).join(', '); }
+    var mid = await readMemberId(chart.html);
+    d.memberId = mid.id; d.payer = mid.payer;
+    return d;
+  }
+
+  // ---- the box ----
+  var CSS_BOX = 'position:fixed;top:40px;left:50%;transform:translateX(-50%);z-index:2147483647;background:#fff;border:3px solid #be185d;border-radius:12px;padding:16px;width:min(640px,94vw);max-height:88vh;overflow:auto;font:16px system-ui,"Segoe UI",sans-serif;color:#111;box-shadow:0 8px 30px rgba(0,0,0,.3)';
+  var BTN = 'padding:11px 18px;border-radius:9px;border:0;color:#fff;font-weight:700;font-size:16px;cursor:pointer;';
+  var INP = 'width:100%;box-sizing:border-box;font-size:16px;padding:9px;border:2px solid #999;border-radius:8px';
+
+  function guardLeave(e) { if (state.dirty || state.running) { e.preventDefault(); e.returnValue = ''; } }
+
+  function open() {
+    var old = document.getElementById('chot-ldf');
+    if (old) { if (!state.running && (!state.dirty || confirm('Close the Lucet form? The signature hasn\'t been saved and will be thrown away.'))) close(); return; }
+    var box = document.createElement('div');
+    box.id = 'chot-ldf';
+    box.style.cssText = CSS_BOX;
+    document.body.appendChild(box);
+    window.addEventListener('beforeunload', guardLeave);
+    pickScreen(box);
+  }
+  function close() {
+    state.dirty = false; state.running = false; state.data = null;
+    window.removeEventListener('beforeunload', guardLeave);
+    ['chot-ldf', 'chot-ldf-pt'].forEach(function (id) { var e = document.getElementById(id); if (e) e.remove(); });
+  }
+  function head(title) {
+    return '<div style="display:flex;justify-content:space-between;align-items:center"><b style="font-size:19px">' + title + '</b><button id="chot-ldf-x" type="button" style="font-size:24px;border:0;background:none;cursor:pointer" title="Close">&times;</button></div>';
+  }
+  function wireClose() { var x = document.getElementById('chot-ldf-x'); if (x) x.onclick = function () { open(); }; }
+
+  // Screen 1a: pick the patient (same picker as ROI).
+  function pickScreen(box) {
+    box.innerHTML = head('Lucet delegate form') +
+      '<div style="margin:8px 0;color:#333;font-size:14px">For a Blue Cross (Lucet) patient who is here now. It fills Lucet\'s Authorized Delegate Form so Lucet can share their information with Absolute Authorizations. The patient signs on this screen.</div>' +
+      '<input id="chot-ldf-q" placeholder="Patient name" autocomplete="off" style="' + INP + '">' +
+      '<div id="chot-ldf-m" style="margin:8px 0;color:#555;font-size:14px">Loading the census...</div><div id="chot-ldf-r"></div><div id="chot-ldf-err" style="color:#b91c1c;font-size:14px;margin-top:6px"></div>';
+    wireClose();
+    var $ = function (id) { return document.getElementById(id); }, rows = [];
+    var t = tok();
+    chotFetch('/home/census', { method: 'POST', credentials: 'same-origin', headers: { 'X-CSRF-TOKEN': t, 'X-Requested-With': 'XMLHttpRequest', 'Content-Type': 'application/x-www-form-urlencoded', 'Accept': 'application/json' }, body: '_token=' + encodeURIComponent(t) + '&draw=1&start=0&length=2000&programfilter%5B%5D=0&locationfilter%5B%5D=21' })
+      .then(function (r) { return r.json(); }).then(function (j) {
+        var seen = {};
+        rows = (j.data || []).map(function (r) {
+          var a = String(r.name || '').match(/<a\b[^>]*>([\s\S]*?)<\/a>/i);
+          return { c: String(r.client_id || ''), i: String(r.inquiry_id || ''), n: strip(a ? a[1] : r.lnamefname), m: strip(r.mrn), p: strip(r.pgmname), payor: strip(r.payor), dob: strip(r.dob || r.dateofbirth || r.birthdate || '') };
+        }).filter(function (r) { if (!r.c || !r.i || seen[r.c]) return false; seen[r.c] = 1; return true; });
+        var here = (location.pathname.match(/\/client\/index\/(\d+)/) || [])[1], hereInq = (location.pathname.match(/\/inquiry\/show\/(\d+)/) || [])[1];
+        var cur = rows.filter(function (r) { return (here && r.c === here) || (hereInq && r.i === hereInq); })[0];
+        if (cur) { $('chot-ldf-q').value = cur.n; draw(); } else $('chot-ldf-m').textContent = 'Type a name, then pick the patient.';
+        $('chot-ldf-q').focus();
+      }).catch(function () { $('chot-ldf-m').textContent = 'Could not load the census. Make sure you are signed in to LightningStep.'; });
+    function draw() {
+      var w = $('chot-ldf-q').value.toLowerCase().replace(/,/g, ' ').trim().split(/\s+/).filter(Boolean), out = $('chot-ldf-r');
+      out.innerHTML = '';
+      if (!w.length || w.join('').length < 2) { $('chot-ldf-m').textContent = 'Type a name, then pick the patient.'; return; }
+      var list = rows.filter(function (r) { var s = (r.n + ' ' + r.m).toLowerCase(); return w.every(function (x) { return s.indexOf(x) > -1; }); }).slice(0, 12);
+      $('chot-ldf-m').textContent = list.length ? 'Click the patient.' : 'No patient on the census matches that name.';
+      list.forEach(function (r) {
+        var d = document.createElement('div');
+        d.id = 'chot-ldf-row-' + r.c;
+        d.style.cssText = 'padding:10px;border:2px solid #ccc;border-radius:8px;margin:5px 0;cursor:pointer';
+        d.innerHTML = '<b></b> <span style="color:#555"></span>';
+        d.querySelector('b').textContent = r.n;
+        d.querySelector('span').textContent = 'MRN ' + r.m + ' · ' + r.p + (r.payor ? ' · ' + r.payor : '');
+        d.onclick = function () { choose(r); };
+        out.appendChild(d);
+      });
+    }
+    $('chot-ldf-q').oninput = draw;
+    async function choose(r) {
+      $('chot-ldf-m').textContent = 'Reading ' + r.n + '\'s chart...'; $('chot-ldf-r').innerHTML = '';
+      try { var d = await loadPatient(r); staffScreen(box, d); }
+      catch (e) { $('chot-ldf-err').textContent = 'Could not read the chart. Check that you\'re signed in, then try again.'; }
+    }
+  }
+
+  // Screen 1b: Tamara checks what goes on the form.
+  function staffScreen(box, d) {
+    d.org = d.org || { name: LD_DELEGATE.name, address: LD_DELEGATE.address, cityStateZip: LD_DELEGATE.cityStateZip, phone: LD_DELEGATE.phone };
+    d.signer = d.signer || 'member';
+    var f = function (id, label, val, note) { return '<label style="display:block;margin:8px 0 2px;font-weight:600">' + label + '</label><input id="' + id + '" value="' + esc(val) + '" style="' + INP + '">' + (note ? '<div style="font-size:13px;color:#b45309">' + note + '</div>' : ''); };
+    box.innerHTML = head('Lucet delegate form: check the details') +
+      (d.payer ? '' : '<div style="margin:8px 0;padding:8px;border-radius:8px;background:#fef3c7;font-size:14px">No active Blue Cross insurance on this chart. Lucet handles Blue Cross Arkansas members. Check the insurance before using this form.</div>') +
+      '<div style="font-size:14px;color:#333;margin-top:6px"><b>Part 1, the member.</b> Filled from LightningStep. Fix anything that doesn\'t match the insurance card.</div>' +
+      f('chot-ldf-name', 'Name, as on the insurance card', d.memberName) +
+      f('chot-ldf-dob', 'Date of birth (MM/DD/YYYY)', ldDate(d.memberDob), ldDate(d.memberDob) ? '' : 'Not found on the census. Type it from the card.') +
+      f('chot-ldf-addr', 'Street address', d.address, d.address ? '' : 'No address on the chart. Type it in.') +
+      f('chot-ldf-csz', 'City, State ZIP', d.cityStateZip) +
+      f('chot-ldf-mid', 'Member ID, as on the card' + (d.payer ? ' (' + esc(d.payer) + ')' : ''), d.memberId, d.memberId ? '' : 'No member ID found. Type it from the card.') +
+      '<div style="font-size:14px;color:#333;margin-top:12px"><b>Part 2, who Lucet may share with.</b></div>' +
+      f('chot-ldf-org', 'Organization', d.org.name) + f('chot-ldf-orga', 'Address', d.org.address, d.org.address ? '' : 'Absolute\'s street address isn\'t on file yet. Type it if you have it.') +
+      f('chot-ldf-orgc', 'City, State ZIP', d.org.cityStateZip) + f('chot-ldf-orgp', 'Phone', d.org.phone) +
+      '<div style="margin-top:12px"><label style="display:block;font-weight:600">Who is signing?</label>' +
+      '<label style="display:block;margin:4px 0"><input type="radio" name="chot-ldf-signer" value="member"' + (d.signer === 'member' ? ' checked' : '') + '> The patient (the member)</label>' +
+      '<label style="display:block;margin:4px 0"><input type="radio" name="chot-ldf-signer" value="rep"' + (d.signer === 'rep' ? ' checked' : '') + '> A parent, guardian or power of attorney (Lucet also needs a copy of their legal papers)</label></div>' +
+      '<div id="chot-ldf-err" style="color:#b91c1c;font-size:14px;margin-top:8px"></div>' +
+      '<div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap"><button id="chot-ldf-hand" type="button" style="' + BTN + 'background:#be185d">Hand the screen to the patient</button>' +
+      '<button id="chot-ldf-back" type="button" style="' + BTN + 'background:#64748b">Pick someone else</button></div>';
+    wireClose();
+    var $ = function (id) { return document.getElementById(id); };
+    $('chot-ldf-back').onclick = function () { pickScreen(box); };
+    $('chot-ldf-hand').onclick = function () {
+      d.memberName = $('chot-ldf-name').value; d.memberDob = $('chot-ldf-dob').value; d.address = $('chot-ldf-addr').value; d.cityStateZip = $('chot-ldf-csz').value; d.memberId = $('chot-ldf-mid').value;
+      d.org = { name: $('chot-ldf-org').value, address: $('chot-ldf-orga').value, cityStateZip: $('chot-ldf-orgc').value, phone: $('chot-ldf-orgp').value };
+      d.signer = (document.querySelector('input[name="chot-ldf-signer"]:checked') || {}).value || 'member';
+      var miss = ldMissing(d, 'staff');
+      if (miss.length) { $('chot-ldf-err').textContent = 'Fill in ' + miss.join(', ') + ' first.'; return; }
+      patientScreen(box, d);
+    };
+  }
+
+  // A picture of the typed name, in a handwriting font, as PNG bytes.
+  function typedPng(name) {
+    var c = document.createElement('canvas'); c.width = 1000; c.height = 220;
+    var x = c.getContext('2d');
+    x.fillStyle = '#0b1f4d'; x.textBaseline = 'middle';
+    var size = 96; x.font = 'italic ' + size + 'px "Segoe Script","Brush Script MT","Lucida Handwriting","Apple Chancery",cursive';
+    while (x.measureText(name).width > 960 && size > 30) { size -= 6; x.font = 'italic ' + size + 'px "Segoe Script","Brush Script MT","Lucida Handwriting","Apple Chancery",cursive'; }
+    x.fillText(name, 20, 115);
+    return cropPng(c);
+  }
+  // The drawn part of a canvas, cropped with a small margin, as PNG bytes (null when nothing is drawn).
+  function cropPng(c) {
+    var x = c.getContext('2d'), data = x.getImageData(0, 0, c.width, c.height).data, minX = c.width, minY = c.height, maxX = -1, maxY = -1;
+    for (var y = 0; y < c.height; y++) for (var i = 0; i < c.width; i++) if (data[(y * c.width + i) * 4 + 3] > 10) { if (i < minX) minX = i; if (i > maxX) maxX = i; if (y < minY) minY = y; if (y > maxY) maxY = y; }
+    if (maxX < 0) return null;
+    var pad = 6; minX = Math.max(0, minX - pad); minY = Math.max(0, minY - pad); maxX = Math.min(c.width - 1, maxX + pad); maxY = Math.min(c.height - 1, maxY + pad);
+    var o = document.createElement('canvas'); o.width = maxX - minX + 1; o.height = maxY - minY + 1;
+    o.getContext('2d').drawImage(c, minX, minY, o.width, o.height, 0, 0, o.width, o.height);
+    var b64 = o.toDataURL('image/png').split(',')[1], bin = atob(b64), u = new Uint8Array(bin.length);
+    for (var k = 0; k < bin.length; k++) u[k] = bin.charCodeAt(k);
+    return { png: u, url: o.toDataURL('image/png') };
+  }
+
+  // Screen 2: the patient's screen. It covers the whole page so nothing else in LightningStep shows.
+  function patientScreen(box, d) {
+    box.style.display = 'none';
+    var pt = document.createElement('div');
+    pt.id = 'chot-ldf-pt';
+    pt.style.cssText = 'position:fixed;inset:0;z-index:2147483647;background:#fff;overflow:auto;font:20px system-ui,"Segoe UI",sans-serif;color:#111';
+    var rep = d.signer === 'rep';
+    pt.innerHTML = '<div style="max-width:820px;margin:0 auto;padding:24px 20px 60px">' +
+      '<div style="font-size:30px;font-weight:800;margin-bottom:6px">Lucet: who can get your information</div>' +
+      '<div style="line-height:1.45">This form lets <b>Lucet</b> (the company that handles behavioral health for your Blue Cross insurance) share your insurance and authorization information with <b id="chot-ldf-pt-org"></b>, the company that gets authorizations for Cross Hope. They can only receive information. They can\'t change your insurance. It lasts one year, and you can cancel it any time by calling the number on the back of your insurance card. You don\'t have to sign it to get care.</div>' +
+      '<div style="margin:6px 0 0;font-size:16px;color:#444">Member: <b id="chot-ldf-pt-name"></b></div>' +
+      '<div style="margin-top:22px;font-size:24px;font-weight:800">1. What can Lucet share? Pick one.</div><div id="chot-ldf-share"></div>' +
+      '<textarea id="chot-ldf-spec" placeholder="Write what Lucet may share" style="display:none;width:100%;box-sizing:border-box;font-size:20px;padding:10px;border:2px solid #999;border-radius:10px;min-height:70px;margin-top:6px"></textarea>' +
+      (rep ? '<div style="margin-top:22px;font-size:24px;font-weight:800">2. About you (the representative)</div>' +
+        '<input id="chot-ldf-repn" placeholder="Your full name" style="width:100%;box-sizing:border-box;font-size:20px;padding:10px;border:2px solid #999;border-radius:10px;margin-top:6px">' +
+        '<input id="chot-ldf-repr" placeholder="Relationship to the member (parent, guardian, power of attorney)" style="width:100%;box-sizing:border-box;font-size:20px;padding:10px;border:2px solid #999;border-radius:10px;margin-top:8px">' : '') +
+      '<div style="margin-top:22px;font-size:24px;font-weight:800">' + (rep ? '3' : '2') + '. Sign</div>' +
+      '<div style="font-size:15px;line-height:1.4;color:#333;margin:6px 0 10px;padding:10px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px" id="chot-ldf-legal"></div>' +
+      '<div style="display:flex;gap:8px;margin-bottom:8px"><button id="chot-ldf-tab-type" type="button" style="' + BTN + 'font-size:18px">Type my name</button><button id="chot-ldf-tab-draw" type="button" style="' + BTN + 'font-size:18px">Draw my signature</button></div>' +
+      '<div id="chot-ldf-type"><input id="chot-ldf-typed" placeholder="Type your full name" autocomplete="off" style="width:100%;box-sizing:border-box;font-size:22px;padding:12px;border:2px solid #999;border-radius:10px">' +
+      '<div id="chot-ldf-prev" style="min-height:70px;margin-top:8px;font:italic 44px \'Segoe Script\',\'Brush Script MT\',\'Lucida Handwriting\',\'Apple Chancery\',cursive;color:#0b1f4d;border-bottom:2px solid #111;padding:4px 8px"></div></div>' +
+      '<div id="chot-ldf-draw" style="display:none"><canvas id="chot-ldf-pad" width="800" height="220" style="width:100%;max-width:800px;height:auto;aspect-ratio:800/220;border:2px dashed #64748b;border-radius:10px;touch-action:none;background:#fff;cursor:crosshair"></canvas>' +
+      '<div><button id="chot-ldf-clear" type="button" style="' + BTN + 'background:#64748b;font-size:16px;margin-top:6px">Clear</button> <span style="font-size:15px;color:#555">Sign with your finger, a pen or the mouse.</span></div></div>' +
+      '<div style="margin-top:8px;font-size:16px;color:#444">Date: <b id="chot-ldf-date"></b></div>' +
+      '<div id="chot-ldf-pterr" style="color:#b91c1c;font-size:17px;margin-top:10px"></div>' +
+      '<div style="margin-top:18px;display:flex;gap:10px;flex-wrap:wrap"><button id="chot-ldf-sign" type="button" style="' + BTN + 'background:#15803d;font-size:20px;padding:14px 26px">I agree and sign</button>' +
+      '<button id="chot-ldf-cancel" type="button" style="' + BTN + 'background:#64748b;font-size:18px">Don\'t sign, give the screen back</button></div>' +
+      '<div style="margin-top:14px"><a id="chot-ldf-full" href="#" style="font-size:16px;color:#1d4ed8">Read Lucet\'s whole form</a></div></div>';
+    document.body.appendChild(pt);
+    var $ = function (id) { return document.getElementById(id); };
+    $('chot-ldf-pt-org').textContent = d.org.name;
+    $('chot-ldf-pt-name').textContent = d.memberName;
+    $('chot-ldf-legal').textContent = LD_SIGN_TEXT;
+    $('chot-ldf-date').textContent = nowCentral().us;
+    var share = d.share || '';
+    LD_SHARE.forEach(function (o) {
+      var c = document.createElement('div');
+      c.id = 'chot-ldf-share-' + o.key;
+      c.setAttribute('role', 'radio');
+      c.style.cssText = 'border:3px solid #cbd5e1;border-radius:12px;padding:12px 14px;margin:8px 0;cursor:pointer';
+      c.innerHTML = '<div style="font-weight:700"></div><div style="font-size:14px;color:#555;margin-top:3px"></div>';
+      c.firstChild.textContent = o.label; c.lastChild.textContent = o.text;
+      c.onclick = function () { share = o.key; paintShare(); state.dirty = true; };
+      $('chot-ldf-share').appendChild(c);
+    });
+    function paintShare() {
+      LD_SHARE.forEach(function (o) { var c = $('chot-ldf-share-' + o.key); c.style.borderColor = o.key === share ? '#15803d' : '#cbd5e1'; c.style.background = o.key === share ? '#f0fdf4' : ''; c.setAttribute('aria-checked', o.key === share ? 'true' : 'false'); });
+      $('chot-ldf-spec').style.display = share === 'specific' ? 'block' : 'none';
+    }
+    paintShare();
+    // Type or draw.
+    var mode = 'type', strokes = 0;
+    function paintTabs() {
+      $('chot-ldf-tab-type').style.background = mode === 'type' ? '#1d4ed8' : '#cbd5e1'; $('chot-ldf-tab-type').style.color = mode === 'type' ? '#fff' : '#111';
+      $('chot-ldf-tab-draw').style.background = mode === 'draw' ? '#1d4ed8' : '#cbd5e1'; $('chot-ldf-tab-draw').style.color = mode === 'draw' ? '#fff' : '#111';
+      $('chot-ldf-type').style.display = mode === 'type' ? '' : 'none'; $('chot-ldf-draw').style.display = mode === 'draw' ? '' : 'none';
+    }
+    $('chot-ldf-tab-type').onclick = function () { mode = 'type'; paintTabs(); $('chot-ldf-typed').focus(); };
+    $('chot-ldf-tab-draw').onclick = function () { mode = 'draw'; paintTabs(); };
+    paintTabs();
+    $('chot-ldf-typed').oninput = function () { $('chot-ldf-prev').textContent = this.value; state.dirty = true; };
+    var pad = $('chot-ldf-pad'), ctx = pad.getContext('2d'), down = false, last = null;
+    ctx.lineWidth = 3.2; ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.strokeStyle = '#0b1f4d';
+    var at = function (e) { var r = pad.getBoundingClientRect(); return { x: (e.clientX - r.left) * pad.width / r.width, y: (e.clientY - r.top) * pad.height / r.height }; };
+    pad.addEventListener('pointerdown', function (e) { down = true; last = at(e); try { pad.setPointerCapture(e.pointerId); } catch (x) {} ctx.beginPath(); ctx.arc(last.x, last.y, 1.4, 0, 7); ctx.fillStyle = '#0b1f4d'; ctx.fill(); strokes++; state.dirty = true; e.preventDefault(); });
+    pad.addEventListener('pointermove', function (e) { if (!down) return; var p = at(e); ctx.beginPath(); ctx.moveTo(last.x, last.y); ctx.lineTo(p.x, p.y); ctx.stroke(); last = p; e.preventDefault(); });
+    ['pointerup', 'pointercancel', 'pointerleave'].forEach(function (t) { pad.addEventListener(t, function () { down = false; }); });
+    $('chot-ldf-clear').onclick = function () { ctx.clearRect(0, 0, pad.width, pad.height); strokes = 0; };
+    $('chot-ldf-full').onclick = async function (e) {
+      e.preventDefault();
+      try { var b = await blankForm(); window.open(URL.createObjectURL(new Blob([b], { type: 'application/pdf' })), '_blank'); }
+      catch (x) { $('chot-ldf-pterr').textContent = 'The form could not be opened. Ask the staff member.'; }
+    };
+    $('chot-ldf-cancel').onclick = function () { if (!confirm('Give the screen back without signing?')) return; pt.remove(); box.style.display = ''; staffScreen(box, d); };
+    $('chot-ldf-sign').onclick = function () {
+      d.share = share; d.specificText = $('chot-ldf-spec').value;
+      if (rep) { d.repName = $('chot-ldf-repn').value; d.repRelation = $('chot-ldf-repr').value; }
+      var sig = null;
+      if (mode === 'type') { var n = $('chot-ldf-typed').value.trim(); sig = n ? typedPng(n) : null; d.sig = { kind: 'typed', typedName: n, png: sig && sig.png, url: sig && sig.url }; }
+      else { sig = strokes ? cropPng(pad) : null; d.sig = { kind: 'drawn', png: sig && sig.png, url: sig && sig.url }; }
+      var miss = ldMissing(d, 'sign');
+      if (miss.length) { $('chot-ldf-pterr').textContent = 'Please add ' + miss.join(', ') + '.'; return; }
+      d.signedAt = nowCentral();
+      pt.remove(); box.style.display = '';
+      state.dirty = true;
+      reviewScreen(box, d);
+    };
+  }
+
+  // The blank form from GitHub, checked against its SHA-256 so only Lucet's own file is used.
+  var blankCache = null;
+  async function blankForm() {
+    if (blankCache) return blankCache;
+    var res = await fetch(assetBase() + LD_BLANK_PATH, { cache: 'no-store' });
+    if (!res.ok) throw new Error('blank ' + res.status);
+    var b = new Uint8Array(await res.arrayBuffer());
+    if ((await ldSha256(b)) !== LD_BLANK_SHA256) throw new Error('The blank form on GitHub isn\'t Lucet\'s v. ' + LD_VERSION + ' file.');
+    blankCache = b;
+    return b;
+  }
+  function pdfLib() {
+    if (window.PDFLib && window.PDFLib.PDFDocument) return Promise.resolve(window.PDFLib);
+    return new Promise(function (res, rej) {
+      var s = document.createElement('script');
+      s.src = LD_PDFLIB_URL; s.integrity = LD_PDFLIB_SRI; s.crossOrigin = 'anonymous';
+      s.onload = function () { window.PDFLib ? res(window.PDFLib) : rej(new Error('pdf-lib')); };
+      s.onerror = function () { rej(new Error('pdf-lib could not load')); };
+      document.head.appendChild(s);
+    });
+  }
+
+  // Screen 3: Tamara saves it to the chart.
+  function reviewScreen(box, d) {
+    var share = LD_SHARE.filter(function (o) { return o.key === d.share; })[0];
+    box.innerHTML = head('Lucet delegate form: signed') +
+      '<div style="margin:8px 0;padding:10px;border-radius:8px;background:#f0fdf4;border:1px solid #86efac">Signed by ' + (d.signer === 'rep' ? esc(d.repName) + ' (' + esc(d.repRelation) + ') for ' : '') + '<b>' + esc(d.memberName) + '</b> on ' + esc(d.signedAt.us + ' ' + d.signedAt.time) + ' (' + (d.sig.kind === 'typed' ? 'typed name' : 'drawn signature') + ').</div>' +
+      '<div style="font-size:14px;color:#333">Shares with: <b>' + esc(d.org.name) + '</b><br>What: ' + esc(share ? share.label : '') + (d.share === 'specific' ? ': ' + esc(d.specificText) : '') + '</div>' +
+      '<img alt="Signature" src="' + d.sig.url + '" style="max-width:100%;max-height:90px;margin:10px 0;border-bottom:2px solid #111">' +
+      '<div id="chot-ldf-m" style="margin:8px 0;color:#333;font-size:14px">Save puts Lucet\'s form, filled in and signed, in the chart\'s Scanned Documents (Consent).</div>' +
+      '<div id="chot-ldf-err" style="color:#b91c1c;font-size:14px;margin-top:6px"></div>' +
+      '<div id="chot-ldf-btns" style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap"><button id="chot-ldf-save" type="button" style="' + BTN + 'background:#be185d">Save to the chart</button>' +
+      '<button id="chot-ldf-redo" type="button" style="' + BTN + 'background:#64748b">Sign again</button></div>';
+    wireClose();
+    var $ = function (id) { return document.getElementById(id); };
+    $('chot-ldf-redo').onclick = function () { d.sig = null; patientScreen(box, d); };
+    $('chot-ldf-save').onclick = function () { save(box, d); };
+  }
+
+  async function save(box, d) {
+    if (state.running) return;
+    var $ = function (id) { return document.getElementById(id); };
+    var say = function (t) { $('chot-ldf-m').textContent = t; }, fail = function (t) { state.running = false; $('chot-ldf-err').textContent = t; $('chot-ldf-save').disabled = false; $('chot-ldf-redo').disabled = false; };
+    state.running = true; $('chot-ldf-save').disabled = true; $('chot-ldf-redo').disabled = true; $('chot-ldf-err').textContent = '';
+    var bytes, name = ldFileName(d.memberName, d.signedAt.us);
+    try {
+      say('Filling in Lucet\'s form...');
+      var lib = await pdfLib(), blank = await blankForm();
+      var who = staffName();
+      var stamp = 'Signed on screen at Cross Hope by Restaura, ' + d.signedAt.us + ' ' + d.signedAt.time + ', ' + (d.sig.kind === 'typed' ? 'typed name' : 'drawn signature') + ', by ' + (d.signer === 'rep' ? 'the representative' : 'the member') + (who ? '. With ' + who : '') + '. ' + TOOL + ' ' + VERSION + '.';
+      bytes = await ldFill(lib, blank, d, d.signedAt.us, stamp);
+    } catch (e) { return fail('The form could not be filled in (' + (e && e.message ? e.message : 'error') + '). Nothing was saved. Tell Mendy.'); }
+    var dl = function () {
+      var a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' })); a.download = name; document.body.appendChild(a); a.click(); a.remove();
+    };
+    if (!d.episodeId) return fail('This patient has no open admission, so Scanned Documents can\'t take the file. Download a copy instead and ask Mendy.') || addDownload(dl);
+    try {
+      say('Opening the chart\'s Scanned Documents...');
+      var page = '/exdoc/index/' + encodeURIComponent(d.inquiryId) + '/' + encodeURIComponent(d.clientId) + '/' + encodeURIComponent(d.episodeId);
+      var pg = await getText(page);
+      var doc = new DOMParser().parseFromString(pg.html, 'text/html');
+      var form = [].filter.call(doc.querySelectorAll('form'), function (f) { return /\/exdoc\/storemultiple/.test(f.getAttribute('action') || ''); })[0];
+      if (!form) return fail('LightningStep\'s upload form wasn\'t on the Scanned Documents page. Nothing was saved. Download a copy and tell Mendy.') || addDownload(dl);
+      var inq = form.querySelector('[name="inquiry_id"]');
+      if (!inq || String(inq.value) !== String(d.inquiryId)) return fail('The upload form is for a different record. Nothing was saved. Tell Mendy.');
+      var fd = new FormData();
+      [].forEach.call(form.querySelectorAll('input[type="hidden"]'), function (h) { if (h.name) fd.append(h.name, h.value); });
+      var catSel = form.querySelector('select[name="category"]'), cat = catSel ? [].filter.call(catSel.options, function (o) { return /^consent$/i.test(strip(o.textContent)); })[0] : null;
+      fd.set('category', cat ? cat.value : 'Consent');
+      fd.set('accesstype_allowed', 'emr');
+      fd.set('note', 'Lucet Authorized Delegate Form (v. ' + LD_VERSION + '), signed on screen ' + d.signedAt.us + ' ' + d.signedAt.time + ', names ' + d.org.name + '. Made with ' + TOOL + ' ' + VERSION + '.');
+      if (!fd.has('_token')) fd.set('_token', tok());
+      fd.append('myfiles[]', new File([bytes], name, { type: 'application/pdf' }));
+      say('Saving to the chart...');
+      var res = await chotFetch('/exdoc/storemultiple', { method: 'POST', credentials: 'same-origin', body: fd }, 'Lucet delegate form: upload to Scanned Documents');
+      if (res && res.practice) { state.running = false; state.dirty = false; say('Practice mode: nothing was saved to the chart. You can still download the filled form to see it.'); return addDownload(dl); }
+      if (!res.ok && res.type !== 'opaqueredirect') return fail('LightningStep didn\'t take the file (' + res.status + '). Nothing was saved. Download a copy and tell Mendy.') || addDownload(dl);
+      say('Checking the chart...');
+      var back = await getText(page);
+      if (back.html.indexOf(name) < 0) return fail('The file didn\'t show up in Scanned Documents. Check the chart before trying again, and tell Mendy.') || addDownload(dl);
+      state.running = false; state.dirty = false;
+      $('chot-ldf-m').innerHTML = '<b style="color:#15803d">Saved.</b> It\'s in Scanned Documents under Consent as "' + esc(name) + '". <a href="' + esc(page) + '" target="_blank" rel="noopener" style="color:#be185d;font-weight:600">Open Scanned Documents</a>';
+      $('chot-ldf-btns').innerHTML = '';
+      addDownload(dl);
+      var done = document.createElement('button'); done.type = 'button'; done.id = 'chot-ldf-done'; done.textContent = 'Done'; done.style.cssText = BTN + 'background:#15803d'; done.onclick = close;
+      $('chot-ldf-btns').appendChild(done);
+    } catch (e) { fail('The save could not finish. Check the chart\'s Scanned Documents before trying again, and tell Mendy.'); addDownload(dl); }
+  }
+  function addDownload(dl) {
+    var b = document.getElementById('chot-ldf-btns');
+    if (!b || document.getElementById('chot-ldf-dl')) return;
+    var x = document.createElement('button'); x.type = 'button'; x.id = 'chot-ldf-dl'; x.textContent = 'Download a copy';
+    x.style.cssText = BTN + 'background:#1d4ed8'; x.onclick = dl;
+    b.appendChild(x);
+  }
+
+  return { open: open, busy: function () { return !!state.running; } };
+})();
 // ---------- New patient wizard ----------
 var NP = (function () {
   var $id = function (id) { return document.getElementById(id); };
@@ -5120,6 +5650,7 @@ var EOD = (function () {
         attNameKey: attNameKey, attShort: attShort, attProgram: attProgram, parseEnrolledRows: parseEnrolledRows, parseAttendedRows: parseAttendedRows, pickSessions: pickSessions, parseSessionRoster: parseSessionRoster, joinAttendance: joinAttendance, admissionStartedAfter: admissionStartedAfter, ATT_PROGRAMS: ATT_PROGRAMS,
         DR_PAYORS: DR_PAYORS, drBucket: drBucket, drIsTest: drIsTest, drFirstLast: drFirstLast, drStaffFirst: drStaffFirst, drIsTrish: drIsTrish, drService: drService, drSkipDoc: drSkipDoc, drIsVisit: drIsVisit, drPayorChanged: drPayorChanged, drAssessed: drAssessed, drDcReason: drDcReason, drAbsReason: drAbsReason,
         drSerial: drSerial, drFileName: drFileName, drSubject: drSubject, drMailBody: drMailBody, drComposeUrl: drComposeUrl, drMailto: drMailto, drLayout: drLayout, drSheet1: drSheet1, drSheet2: drSheet2, drWorkbook: drWorkbook, drCrc: drCrc, DR_TO: DR_TO, DR_CC: DR_CC,
+        LD_F: LD_F, LD_SHARE: LD_SHARE, LD_DELEGATE: LD_DELEGATE, LD_BLANK_SHA256: LD_BLANK_SHA256, LD_BLANK_PATH: LD_BLANK_PATH, ldDate: ldDate, ldMissing: ldMissing, ldFieldValues: ldFieldValues, ldFileName: ldFileName, ldFill: ldFill, ldSha256: ldSha256,
         practiceOn: practiceOn, guard: guard, isWrite: isWrite, savesWhenOpened: savesWhenOpened, fieldNames: fieldNames, chotFetch: chotFetch, press: press, guardOpen: guardOpen
       };
     }

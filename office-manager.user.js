@@ -1490,9 +1490,11 @@ async function pdfText(bytes, inflate) {
   function ldDate(s) {
     s = String(s == null ? '' : s).trim();
     var m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
-    if (m) return ('0' + m[2]).slice(-2) + '/' + ('0' + m[3]).slice(-2) + '/' + m[1];
+    var ok = function (mo, d, y) { mo = Number(mo); d = Number(d); return mo >= 1 && mo <= 12 && d >= 1 && d <= 31 ? ('0' + mo).slice(-2) + '/' + ('0' + d).slice(-2) + '/' + y : ''; };
+    if (m) return ok(m[2], m[3], m[1]);
     m = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2}|\d{4})$/);
-    if (m) { var y = m[3].length === 2 ? (Number(m[3]) > 30 ? '19' : '20') + m[3] : m[3]; return ('0' + m[1]).slice(-2) + '/' + ('0' + m[2]).slice(-2) + '/' + y; }
+    // A two-digit year later than this year's is in the 1900s (a birth date is never in the future).
+    if (m) { var yy = new Date().getFullYear() % 100, y = m[3].length === 2 ? (Number(m[3]) > yy ? '19' : '20') + m[3] : m[3]; return ok(m[1], m[2], y); }
     return '';
   }
   // LightningStep lists people as "Last, First" (the census). The card and Lucet's form want "First Last".
@@ -1500,6 +1502,21 @@ async function pdfText(bytes, inflate) {
     s = String(s == null ? '' : s).replace(/\s+/g, ' ').trim();
     var m = s.match(/^([^,]+),\s*(.+)$/);
     return m ? (m[2] + ' ' + m[1]).trim() : s;
+  }
+  // Text pdf-lib's Helvetica can write (WinAnsi): accents dropped (Jose for José), anything else outside Latin-1 as '?'.
+  function ldPlain(v) {
+    var t = String(v == null ? '' : v).trim();
+    try { t = t.normalize('NFD').replace(/[\u0300-\u036f]/g, ''); } catch (e) {}
+    return t.replace(/[\u2018\u2019]/g, "'").replace(/[\u201c\u201d]/g, '"').replace(/[\u2013\u2014]/g, '-').replace(/[^\x20-\x7E\xA0-\xFF]/g, '?');
+  }
+  // Lucet handles Blue Cross ARKANSAS members (and Health Advantage, BlueAdvantage). The payer names are LightningStep's
+  // contract names (BCBS Arkansas is contract 3; the same words as pickContract's BCBS Arkansas line). Another state's
+  // Blue plan (BCBS Michigan, contract 77) is not Lucet: ldBlueKind tells them apart.
+  function ldBlueKind(name) {
+    var t = String(name || '').toLowerCase();
+    if (/health\s*advantage|blue\s*advantage|arkansas\s*blue|blue\s*cross.*arkansas|arkansas.*blue\s*cross|bcbs\s*(of\s*)?(ar|arkansas)\b|arhome.*(bcbs|blue)/.test(t)) return 'arkansas';
+    if (/blue\s*cross|blue\s*shield|\bbcbs\b|anthem|wellmark|highmark|premera|regence|carefirst|florida blue/.test(t)) return 'other';
+    return '';
   }
   // What must be filled in before the patient signs (staff side), and before saving (patient side).
   // d: { memberName, memberDob, address, cityStateZip, memberId, org:{name,address,cityStateZip,phone},
@@ -1544,7 +1561,9 @@ async function pdfText(bytes, inflate) {
   // The file name in the chart: "Lucet Authorized Delegate Form - First L - MM-DD-YYYY.pdf" (first name and last
   // initial only, so the name in the Scanned Documents list doesn't spell out the whole name).
   function ldFileName(memberName, todayUs) {
-    var parts = String(memberName || '').replace(/,/g, ' ').trim().split(/\s+/).filter(Boolean);
+    var parts = ldPlain(memberName).replace(/,/g, ' ').trim().split(/\s+/).filter(Boolean);
+    // "John Smith Jr." is John S, not John J.
+    while (parts.length > 2 && /^(jr|sr|ii|iii|iv)\.?$/i.test(parts[parts.length - 1])) parts.pop();
     var first = parts[0] || 'Patient', lastI = parts.length > 1 ? parts[parts.length - 1].charAt(0).toUpperCase() : '';
     return ('Lucet Authorized Delegate Form - ' + first + (lastI ? ' ' + lastI : '') + ' - ' + String(todayUs || '').replace(/\//g, '-') + '.pdf').replace(/[^A-Za-z0-9 ._-]/g, '');
   }
@@ -1555,7 +1574,7 @@ async function pdfText(bytes, inflate) {
   async function ldFill(PDFLib, blank, d, todayUs, stamp) {
     var doc = await PDFLib.PDFDocument.load(blank);
     var form = doc.getForm(), v = ldFieldValues(d, todayUs);
-    Object.keys(v.text).forEach(function (k) { if (v.text[k]) form.getTextField(k).setText(v.text[k]); });
+    Object.keys(v.text).forEach(function (k) { if (v.text[k]) form.getTextField(k).setText(ldPlain(v.text[k])); });
     if (v.check) form.getCheckBox(v.check).check();
     var pages = doc.getPages(), p3 = pages[2];
     var sigField = form.getField(d.signer === 'rep' ? LD_F.repSig : LD_F.memberSig);
@@ -2094,8 +2113,12 @@ async function pdfText(bytes, inflate) {
 var LDF = (function () {
   var esc = function (s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); };
   var strip = function (s) { return String(s == null ? '' : s).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim(); };
-  var state = { running: false, dirty: false };
-  var BLUE = /blue ?cross|bcbs|\bblue\b|health advantage|octave|arhome|lucet|blueadvantage/i;
+  var state = { running: false, dirty: false, posted: false, seq: 0 };
+  // While the patient has the screen, everything else on the page is inert (no Tab or click can reach LightningStep).
+  var inerted = [];
+  function cover(pt) { inerted = [].filter.call(document.body.children, function (e) { return e !== pt && !e.inert; }); inerted.forEach(function (e) { e.inert = true; }); }
+  function uncover() { inerted.forEach(function (e) { e.inert = false; }); inerted = []; }
+  var later = function (u) { setTimeout(function () { try { URL.revokeObjectURL(u); } catch (e) {} }, 120000); return u; };
   // Where the blank form comes from: GitHub main (tests can point this at a branch commit).
   var assetBase = function () { return window.__chotAssetBase || 'https://raw.githubusercontent.com/Mundles/crosshope-office-tools/main/'; };
   var tok = function () { return (document.querySelector('meta[name="csrf-token"]') || {}).content || ''; };
@@ -2139,11 +2162,14 @@ var LDF = (function () {
     }
     return ids.length === 1 ? first : (first || null);
   }
-  // The Blue Cross (Lucet) member ID: the active Blue Cross payer on the chart, Primary first, from its own page.
+  // The Blue Cross ARKANSAS (Lucet) member ID: that active payer on the chart, Primary first, from its own page.
+  // Another state's Blue plan isn't Lucet: it's named back (otherBlue) so the box can warn, and its ID isn't used.
   async function readMemberId(chartHtml) {
-    var rows = parsePayerRows(chartHtml) || [];
-    var blue = rows.filter(function (r) { return r.active !== false && BLUE.test(r.name); }).sort(function (a, b) { return (b.primary ? 1 : 0) - (a.primary ? 1 : 0); })[0];
-    if (!blue) return { id: '', payer: '' };
+    var rows = (parsePayerRows(chartHtml) || []).filter(function (r) { return r.active !== false; });
+    var byPri = function (a, b) { return (b.primary ? 1 : 0) - (a.primary ? 1 : 0); };
+    var blue = rows.filter(function (r) { return ldBlueKind(r.name) === 'arkansas'; }).sort(byPri)[0];
+    var other = rows.filter(function (r) { return ldBlueKind(r.name) === 'other'; })[0];
+    if (!blue) return { id: '', payer: '', otherBlue: other ? other.name : '' };
     try {
       var r = await getText('/payor/' + encodeURIComponent(blue.id));
       var m = r.url.indexOf('/payor/' + blue.id) > -1 ? tagById(pageHtml(r.html), 'input', 'memberidnumber') : null;
@@ -2163,7 +2189,7 @@ var LDF = (function () {
     var addr = await readAddressValues(row.c, chart.html);
     if (addr) { d.address = addr.street; d.cityStateZip = [addr.city, [addr.state, addr.zip].filter(Boolean).join(' ')].filter(Boolean).join(', '); }
     var mid = await readMemberId(chart.html);
-    d.memberId = mid.id; d.payer = mid.payer;
+    d.memberId = mid.id; d.payer = mid.payer; d.otherBlue = mid.otherBlue || '';
     return d;
   }
 
@@ -2185,7 +2211,8 @@ var LDF = (function () {
     pickScreen(box);
   }
   function close() {
-    state.dirty = false; state.running = false; state.data = null;
+    state.dirty = false; state.running = false; state.posted = false; state.seq++;
+    uncover();
     window.removeEventListener('beforeunload', guardLeave);
     ['chot-ldf', 'chot-ldf-pt'].forEach(function (id) { var e = document.getElementById(id); if (e) e.remove(); });
   }
@@ -2195,7 +2222,8 @@ var LDF = (function () {
   function wireClose() { var x = document.getElementById('chot-ldf-x'); if (x) x.onclick = function () { open(); }; }
 
   // Screen 1a: pick the patient (same picker as ROI).
-  function pickScreen(box) {
+  function pickScreen(box, opts) {
+    var auto = !(opts && opts.auto === false), mySeq = ++state.seq;
     box.innerHTML = head('Lucet delegate form') +
       '<div style="margin:8px 0;color:#333;font-size:14px">For a Blue Cross (Lucet) patient who is here now. It fills Lucet\'s Authorized Delegate Form so Lucet can share their information with Absolute Authorizations. The patient signs on this screen.</div>' +
       '<input id="chot-ldf-q" placeholder="Patient name" autocomplete="off" style="' + INP + '">' +
@@ -2205,6 +2233,7 @@ var LDF = (function () {
     var t = tok();
     chotFetch('/home/census', { method: 'POST', credentials: 'same-origin', headers: { 'X-CSRF-TOKEN': t, 'X-Requested-With': 'XMLHttpRequest', 'Content-Type': 'application/x-www-form-urlencoded', 'Accept': 'application/json' }, body: '_token=' + encodeURIComponent(t) + '&draw=1&start=0&length=2000&programfilter%5B%5D=0&locationfilter%5B%5D=21' })
       .then(function (r) { return r.json(); }).then(function (j) {
+        if (mySeq !== state.seq || !$('chot-ldf-q')) return; // the box moved on or closed
         var seen = {};
         rows = (j.data || []).map(function (r) {
           var a = String(r.name || '').match(/<a\b[^>]*>([\s\S]*?)<\/a>/i);
@@ -2212,9 +2241,9 @@ var LDF = (function () {
         }).filter(function (r) { if (!r.c || !r.i || seen[r.c]) return false; seen[r.c] = 1; return true; });
         var here = (location.pathname.match(/\/client\/index\/(\d+)/) || [])[1], hereInq = (location.pathname.match(/\/inquiry\/show\/(\d+)/) || [])[1];
         var cur = rows.filter(function (r) { return (here && r.c === here) || (hereInq && r.i === hereInq); })[0];
-        if (cur) { $('chot-ldf-q').value = cur.n; choose(cur); return; } else $('chot-ldf-m').textContent = 'Type a name, then pick the patient.';
+        if (cur && auto) { $('chot-ldf-q').value = cur.n; choose(cur); return; } else $('chot-ldf-m').textContent = 'Type a name, then pick the patient.';
         $('chot-ldf-q').focus();
-      }).catch(function () { $('chot-ldf-m').textContent = 'Could not load the census. Make sure you are signed in to LightningStep.'; });
+      }).catch(function () { if (mySeq === state.seq && $('chot-ldf-m')) $('chot-ldf-m').textContent = 'Could not load the census. Make sure you are signed in to LightningStep.'; });
     function draw() {
       var w = $('chot-ldf-q').value.toLowerCase().replace(/,/g, ' ').trim().split(/\s+/).filter(Boolean), out = $('chot-ldf-r');
       out.innerHTML = '';
@@ -2233,10 +2262,13 @@ var LDF = (function () {
       });
     }
     $('chot-ldf-q').oninput = draw;
+    // Each pick gets its own number: a slower earlier read that finishes late is thrown away, so the screen always
+    // shows the patient clicked last. The search box is locked while a chart is read.
     async function choose(r) {
-      $('chot-ldf-m').textContent = 'Reading ' + r.n + '\'s chart...'; $('chot-ldf-r').innerHTML = '';
-      try { var d = await loadPatient(r); staffScreen(box, d); }
-      catch (e) { $('chot-ldf-err').textContent = 'Could not read the chart. Check that you\'re signed in, then try again.'; }
+      var my = ++state.seq;
+      $('chot-ldf-m').textContent = 'Reading ' + r.n + '\'s chart...'; $('chot-ldf-r').innerHTML = ''; $('chot-ldf-q').disabled = true;
+      try { var d = await loadPatient(r); if (my === state.seq && document.getElementById('chot-ldf')) staffScreen(box, d); }
+      catch (e) { if (my === state.seq && $('chot-ldf-err')) { $('chot-ldf-err').textContent = 'Could not read the chart. Check that you\'re signed in, then try again.'; $('chot-ldf-q').disabled = false; } }
     }
   }
 
@@ -2246,7 +2278,7 @@ var LDF = (function () {
     d.signer = d.signer || 'member';
     var f = function (id, label, val, note) { return '<label style="display:block;margin:8px 0 2px;font-weight:600">' + label + '</label><input id="' + id + '" value="' + esc(val) + '" style="' + INP + '">' + (note ? '<div style="font-size:13px;color:#b45309">' + note + '</div>' : ''); };
     box.innerHTML = head('Lucet delegate form: check the details') +
-      (d.payer ? '' : '<div style="margin:8px 0;padding:8px;border-radius:8px;background:#fef3c7;font-size:14px">No active Blue Cross insurance on this chart. Lucet handles Blue Cross Arkansas members. Check the insurance before using this form.</div>') +
+      (d.payer ? '' : '<div style="margin:8px 0;padding:8px;border-radius:8px;background:#fef3c7;font-size:14px">' + (d.otherBlue ? 'This chart\'s Blue plan is <b>' + esc(d.otherBlue) + '</b>. Lucet only handles Blue Cross <b>Arkansas</b> members, so this form is probably not needed. Ask Mendy before using it.' : 'No active Blue Cross Arkansas insurance on this chart. Lucet handles Blue Cross Arkansas members. Check the insurance before using this form.') + '</div>') +
       '<div style="font-size:14px;color:#333;margin-top:6px"><b>Part 1, the member.</b> Filled from LightningStep. Fix anything that doesn\'t match the insurance card.</div>' +
       f('chot-ldf-name', 'Name, as on the insurance card', d.memberName) +
       f('chot-ldf-dob', 'Date of birth (MM/DD/YYYY)', ldDate(d.memberDob), ldDate(d.memberDob) ? '' : 'Not found on the census. Type it from the card.') +
@@ -2264,7 +2296,7 @@ var LDF = (function () {
       '<button id="chot-ldf-back" type="button" style="' + BTN + 'background:#64748b">Pick someone else</button></div>';
     wireClose();
     var $ = function (id) { return document.getElementById(id); };
-    $('chot-ldf-back').onclick = function () { pickScreen(box); };
+    $('chot-ldf-back').onclick = function () { pickScreen(box, { auto: false }); };
     $('chot-ldf-hand').onclick = function () {
       d.memberName = $('chot-ldf-name').value; d.memberDob = $('chot-ldf-dob').value; d.address = $('chot-ldf-addr').value; d.cityStateZip = $('chot-ldf-csz').value; d.memberId = $('chot-ldf-mid').value;
       d.org = { name: $('chot-ldf-org').value, address: $('chot-ldf-orga').value, cityStateZip: $('chot-ldf-orgc').value, phone: $('chot-ldf-orgp').value };
@@ -2327,6 +2359,7 @@ var LDF = (function () {
       '<button id="chot-ldf-cancel" type="button" style="' + BTN + 'background:#64748b;font-size:18px">Don\'t sign, give the screen back</button></div>' +
       '<div style="margin-top:14px"><a id="chot-ldf-full" href="#" style="font-size:16px;color:#1d4ed8">Read Lucet\'s whole form</a></div></div>';
     document.body.appendChild(pt);
+    cover(pt);
     var $ = function (id) { return document.getElementById(id); };
     $('chot-ldf-pt-org').textContent = d.org.name;
     $('chot-ldf-pt-name').textContent = d.memberName;
@@ -2368,10 +2401,17 @@ var LDF = (function () {
     $('chot-ldf-clear').onclick = function () { ctx.clearRect(0, 0, pad.width, pad.height); strokes = 0; };
     $('chot-ldf-full').onclick = async function (e) {
       e.preventDefault();
-      try { var b = await blankForm(); window.open(URL.createObjectURL(new Blob([b], { type: 'application/pdf' })), '_blank'); }
+      // Shown inside the patient's screen (a new tab would let them reach LightningStep's other tabs).
+      try {
+        var b = await blankForm(), old = $('chot-ldf-pdf'); if (old) { old.remove(); return; }
+        var f = document.createElement('iframe'); f.id = 'chot-ldf-pdf'; f.title = 'Lucet Authorized Delegate Form';
+        f.style.cssText = 'width:100%;height:80vh;border:2px solid #cbd5e1;border-radius:8px;margin-top:8px';
+        f.src = later(URL.createObjectURL(new Blob([b], { type: 'application/pdf' })));
+        this.parentNode.appendChild(f); this.textContent = 'Hide Lucet\'s form';
+      }
       catch (x) { $('chot-ldf-pterr').textContent = 'The form could not be opened. Ask the staff member.'; }
     };
-    $('chot-ldf-cancel').onclick = function () { if (!confirm('Give the screen back without signing?')) return; pt.remove(); box.style.display = ''; staffScreen(box, d); };
+    $('chot-ldf-cancel').onclick = function () { if (!confirm('Give the screen back without signing?')) return; pt.remove(); uncover(); box.style.display = ''; d.sig = null; state.dirty = false; staffScreen(box, d); };
     $('chot-ldf-sign').onclick = function () {
       d.share = share; d.specificText = $('chot-ldf-spec').value;
       if (rep) { d.repName = $('chot-ldf-repn').value; d.repRelation = $('chot-ldf-repr').value; }
@@ -2381,7 +2421,7 @@ var LDF = (function () {
       var miss = ldMissing(d, 'sign');
       if (miss.length) { $('chot-ldf-pterr').textContent = 'Please add ' + miss.join(', ') + '.'; return; }
       d.signedAt = nowCentral();
-      pt.remove(); box.style.display = '';
+      pt.remove(); uncover(); box.style.display = '';
       state.dirty = true;
       reviewScreen(box, d);
     };
@@ -2429,7 +2469,14 @@ var LDF = (function () {
   async function save(box, d) {
     if (state.running) return;
     var $ = function (id) { return document.getElementById(id); };
-    var say = function (t) { $('chot-ldf-m').textContent = t; }, fail = function (t) { state.running = false; $('chot-ldf-err').textContent = t; $('chot-ldf-save').disabled = false; $('chot-ldf-redo').disabled = false; };
+    // Once the upload has been sent, Save never turns back on: if LightningStep took the file but the check failed,
+    // a second Save would put it in the chart twice. Then only Download and Close are left.
+    var say = function (t) { $('chot-ldf-m').textContent = t; }, fail = function (t) {
+      state.running = false; $('chot-ldf-err').textContent = t;
+      if (state.posted) { var sb = $('chot-ldf-save'), rb = $('chot-ldf-redo'); if (sb) sb.remove(); if (rb) rb.remove(); }
+      else { $('chot-ldf-save').disabled = false; $('chot-ldf-redo').disabled = false; }
+    };
+    var count = function (html, n) { return String(html).split(n).length - 1; };
     state.running = true; $('chot-ldf-save').disabled = true; $('chot-ldf-redo').disabled = true; $('chot-ldf-err').textContent = '';
     var bytes, name = ldFileName(d.memberName, d.signedAt.us);
     try {
@@ -2440,13 +2487,13 @@ var LDF = (function () {
       bytes = await ldFill(lib, blank, d, d.signedAt.us, stamp);
     } catch (e) { return fail('The form could not be filled in (' + (e && e.message ? e.message : 'error') + '). Nothing was saved. Tell Mendy.'); }
     var dl = function () {
-      var a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' })); a.download = name; document.body.appendChild(a); a.click(); a.remove();
+      var a = document.createElement('a'); a.href = later(URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }))); a.download = name; document.body.appendChild(a); a.click(); a.remove();
     };
     if (!d.episodeId) return fail('This patient has no open admission, so Scanned Documents can\'t take the file. Download a copy instead and ask Mendy.') || addDownload(dl);
     try {
       say('Opening the chart\'s Scanned Documents...');
       var page = '/exdoc/index/' + encodeURIComponent(d.inquiryId) + '/' + encodeURIComponent(d.clientId) + '/' + encodeURIComponent(d.episodeId);
-      var pg = await getText(page);
+      var pg = await getText(page), before = count(pg.html, name);
       var doc = new DOMParser().parseFromString(pg.html, 'text/html');
       var form = [].filter.call(doc.querySelectorAll('form'), function (f) { return /\/exdoc\/storemultiple/.test(f.getAttribute('action') || ''); })[0];
       if (!form) return fail('LightningStep\'s upload form wasn\'t on the Scanned Documents page. Nothing was saved. Download a copy and tell Mendy.') || addDownload(dl);
@@ -2461,19 +2508,20 @@ var LDF = (function () {
       if (!fd.has('_token')) fd.set('_token', tok());
       fd.append('myfiles[]', new File([bytes], name, { type: 'application/pdf' }));
       say('Saving to the chart...');
+      state.posted = true;
       var res = await chotFetch('/exdoc/storemultiple', { method: 'POST', credentials: 'same-origin', body: fd }, 'Lucet delegate form: upload to Scanned Documents');
-      if (res && res.practice) { state.running = false; state.dirty = false; say('Practice mode: nothing was saved to the chart. You can still download the filled form to see it.'); return addDownload(dl); }
+      if (res && res.practice) { state.posted = false; state.running = false; state.dirty = false; say('Practice mode: nothing was saved to the chart. You can still download the filled form to see it.'); return addDownload(dl); }
       if (!res.ok && res.type !== 'opaqueredirect') return fail('LightningStep didn\'t take the file (' + res.status + '). Nothing was saved. Download a copy and tell Mendy.') || addDownload(dl);
       say('Checking the chart...');
       var back = await getText(page);
-      if (back.html.indexOf(name) < 0) return fail('The file didn\'t show up in Scanned Documents. Check the chart before trying again, and tell Mendy.') || addDownload(dl);
+      if (count(back.html, name) <= before) return fail('The file didn\'t show up in Scanned Documents. Check the chart before doing anything else, and tell Mendy.') || addDownload(dl);
       state.running = false; state.dirty = false;
       $('chot-ldf-m').innerHTML = '<b style="color:#15803d">Saved.</b> It\'s in Scanned Documents under Consent as "' + esc(name) + '". <a href="' + esc(page) + '" target="_blank" rel="noopener" style="color:#be185d;font-weight:600">Open Scanned Documents</a>';
       $('chot-ldf-btns').innerHTML = '';
       addDownload(dl);
       var done = document.createElement('button'); done.type = 'button'; done.id = 'chot-ldf-done'; done.textContent = 'Done'; done.style.cssText = BTN + 'background:#15803d'; done.onclick = close;
       $('chot-ldf-btns').appendChild(done);
-    } catch (e) { fail('The save could not finish. Check the chart\'s Scanned Documents before trying again, and tell Mendy.'); addDownload(dl); }
+    } catch (e) { fail(state.posted ? 'The save may or may not have gone through. Check the chart\'s Scanned Documents before doing anything else, and tell Mendy.' : 'The save could not finish. Nothing was sent. Try again, or tell Mendy.'); addDownload(dl); }
   }
   function addDownload(dl) {
     var b = document.getElementById('chot-ldf-btns');
@@ -5659,7 +5707,7 @@ var EOD = (function () {
         attNameKey: attNameKey, attShort: attShort, attProgram: attProgram, parseEnrolledRows: parseEnrolledRows, parseAttendedRows: parseAttendedRows, pickSessions: pickSessions, parseSessionRoster: parseSessionRoster, joinAttendance: joinAttendance, admissionStartedAfter: admissionStartedAfter, ATT_PROGRAMS: ATT_PROGRAMS,
         DR_PAYORS: DR_PAYORS, drBucket: drBucket, drIsTest: drIsTest, drFirstLast: drFirstLast, drStaffFirst: drStaffFirst, drIsTrish: drIsTrish, drService: drService, drSkipDoc: drSkipDoc, drIsVisit: drIsVisit, drPayorChanged: drPayorChanged, drAssessed: drAssessed, drDcReason: drDcReason, drAbsReason: drAbsReason,
         drSerial: drSerial, drFileName: drFileName, drSubject: drSubject, drMailBody: drMailBody, drComposeUrl: drComposeUrl, drMailto: drMailto, drLayout: drLayout, drSheet1: drSheet1, drSheet2: drSheet2, drWorkbook: drWorkbook, drCrc: drCrc, DR_TO: DR_TO, DR_CC: DR_CC,
-        LD_F: LD_F, LD_SHARE: LD_SHARE, LD_DELEGATE: LD_DELEGATE, LD_BLANK_SHA256: LD_BLANK_SHA256, LD_BLANK_PATH: LD_BLANK_PATH, ldDate: ldDate, ldCardName: ldCardName, ldMissing: ldMissing, ldFieldValues: ldFieldValues, ldFileName: ldFileName, ldFill: ldFill, ldSha256: ldSha256,
+        LD_F: LD_F, LD_SHARE: LD_SHARE, LD_DELEGATE: LD_DELEGATE, LD_BLANK_SHA256: LD_BLANK_SHA256, LD_BLANK_PATH: LD_BLANK_PATH, ldDate: ldDate, ldCardName: ldCardName, ldPlain: ldPlain, ldBlueKind: ldBlueKind, ldMissing: ldMissing, ldFieldValues: ldFieldValues, ldFileName: ldFileName, ldFill: ldFill, ldSha256: ldSha256,
         practiceOn: practiceOn, guard: guard, isWrite: isWrite, savesWhenOpened: savesWhenOpened, fieldNames: fieldNames, chotFetch: chotFetch, press: press, guardOpen: guardOpen
       };
     }

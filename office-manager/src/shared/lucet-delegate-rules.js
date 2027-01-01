@@ -37,9 +37,11 @@
   function ldDate(s) {
     s = String(s == null ? '' : s).trim();
     var m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
-    if (m) return ('0' + m[2]).slice(-2) + '/' + ('0' + m[3]).slice(-2) + '/' + m[1];
+    var ok = function (mo, d, y) { mo = Number(mo); d = Number(d); return mo >= 1 && mo <= 12 && d >= 1 && d <= 31 ? ('0' + mo).slice(-2) + '/' + ('0' + d).slice(-2) + '/' + y : ''; };
+    if (m) return ok(m[2], m[3], m[1]);
     m = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2}|\d{4})$/);
-    if (m) { var y = m[3].length === 2 ? (Number(m[3]) > 30 ? '19' : '20') + m[3] : m[3]; return ('0' + m[1]).slice(-2) + '/' + ('0' + m[2]).slice(-2) + '/' + y; }
+    // A two-digit year later than this year's is in the 1900s (a birth date is never in the future).
+    if (m) { var yy = new Date().getFullYear() % 100, y = m[3].length === 2 ? (Number(m[3]) > yy ? '19' : '20') + m[3] : m[3]; return ok(m[1], m[2], y); }
     return '';
   }
   // LightningStep lists people as "Last, First" (the census). The card and Lucet's form want "First Last".
@@ -47,6 +49,21 @@
     s = String(s == null ? '' : s).replace(/\s+/g, ' ').trim();
     var m = s.match(/^([^,]+),\s*(.+)$/);
     return m ? (m[2] + ' ' + m[1]).trim() : s;
+  }
+  // Text pdf-lib's Helvetica can write (WinAnsi): accents dropped (Jose for José), anything else outside Latin-1 as '?'.
+  function ldPlain(v) {
+    var t = String(v == null ? '' : v).trim();
+    try { t = t.normalize('NFD').replace(/[\u0300-\u036f]/g, ''); } catch (e) {}
+    return t.replace(/[\u2018\u2019]/g, "'").replace(/[\u201c\u201d]/g, '"').replace(/[\u2013\u2014]/g, '-').replace(/[^\x20-\x7E\xA0-\xFF]/g, '?');
+  }
+  // Lucet handles Blue Cross ARKANSAS members (and Health Advantage, BlueAdvantage). The payer names are LightningStep's
+  // contract names (BCBS Arkansas is contract 3; the same words as pickContract's BCBS Arkansas line). Another state's
+  // Blue plan (BCBS Michigan, contract 77) is not Lucet: ldBlueKind tells them apart.
+  function ldBlueKind(name) {
+    var t = String(name || '').toLowerCase();
+    if (/health\s*advantage|blue\s*advantage|arkansas\s*blue|blue\s*cross.*arkansas|arkansas.*blue\s*cross|bcbs\s*(of\s*)?(ar|arkansas)\b|arhome.*(bcbs|blue)/.test(t)) return 'arkansas';
+    if (/blue\s*cross|blue\s*shield|\bbcbs\b|anthem|wellmark|highmark|premera|regence|carefirst|florida blue/.test(t)) return 'other';
+    return '';
   }
   // What must be filled in before the patient signs (staff side), and before saving (patient side).
   // d: { memberName, memberDob, address, cityStateZip, memberId, org:{name,address,cityStateZip,phone},
@@ -91,7 +108,9 @@
   // The file name in the chart: "Lucet Authorized Delegate Form - First L - MM-DD-YYYY.pdf" (first name and last
   // initial only, so the name in the Scanned Documents list doesn't spell out the whole name).
   function ldFileName(memberName, todayUs) {
-    var parts = String(memberName || '').replace(/,/g, ' ').trim().split(/\s+/).filter(Boolean);
+    var parts = ldPlain(memberName).replace(/,/g, ' ').trim().split(/\s+/).filter(Boolean);
+    // "John Smith Jr." is John S, not John J.
+    while (parts.length > 2 && /^(jr|sr|ii|iii|iv)\.?$/i.test(parts[parts.length - 1])) parts.pop();
     var first = parts[0] || 'Patient', lastI = parts.length > 1 ? parts[parts.length - 1].charAt(0).toUpperCase() : '';
     return ('Lucet Authorized Delegate Form - ' + first + (lastI ? ' ' + lastI : '') + ' - ' + String(todayUs || '').replace(/\//g, '-') + '.pdf').replace(/[^A-Za-z0-9 ._-]/g, '');
   }
@@ -102,7 +121,7 @@
   async function ldFill(PDFLib, blank, d, todayUs, stamp) {
     var doc = await PDFLib.PDFDocument.load(blank);
     var form = doc.getForm(), v = ldFieldValues(d, todayUs);
-    Object.keys(v.text).forEach(function (k) { if (v.text[k]) form.getTextField(k).setText(v.text[k]); });
+    Object.keys(v.text).forEach(function (k) { if (v.text[k]) form.getTextField(k).setText(ldPlain(v.text[k])); });
     if (v.check) form.getCheckBox(v.check).check();
     var pages = doc.getPages(), p3 = pages[2];
     var sigField = form.getField(d.signer === 'rep' ? LD_F.repSig : LD_F.memberSig);

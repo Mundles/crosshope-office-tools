@@ -22,6 +22,9 @@ test('ldDate takes ISO and US dates', () => {
   assert.strictEqual(T.ldDate('1/5/90'), '01/05/1990');
   assert.strictEqual(T.ldDate('1/5/24'), '01/05/2024');
   assert.strictEqual(T.ldDate('nope'), '');
+  assert.strictEqual(T.ldDate('13/45/2020'), '');
+  assert.strictEqual(T.ldDate('2020-02-30').length, 10);
+  assert.strictEqual(T.ldDate('1/5/29'), '01/05/1929');
 });
 test('ldMissing: staff stage and sign stage', () => {
   assert.deepStrictEqual(T.ldMissing(D(), 'staff'), []);
@@ -49,9 +52,19 @@ test('ldCardName turns Last, First into First Last', () => {
   assert.strictEqual(T.ldCardName('Demo Testperson'), 'Demo Testperson');
   assert.strictEqual(T.ldCardName(' Smith Jr,  Mary Ann '), 'Mary Ann Smith Jr');
 });
+test('ldBlueKind: Arkansas Blue is Lucet, other Blues are not, others are neither', () => {
+  ['BCBS Arkansas', 'Health Advantage', 'Arkansas Blue Cross and Blue Shield', 'ARHOME BCBS', 'BlueAdvantage Administrators'].forEach(n => assert.strictEqual(T.ldBlueKind(n), 'arkansas', n));
+  ['BCBS Michigan', 'Blue Cross Blue Shield of Texas', 'Anthem'].forEach(n => assert.strictEqual(T.ldBlueKind(n), 'other', n));
+  ['Ambetter of Arkansas', 'ARHOME Ambetter', 'Medicaid Arkansas'].forEach(n => assert.strictEqual(T.ldBlueKind(n), '', n));
+});
+test('ldPlain keeps the PDF font happy', () => {
+  assert.strictEqual(T.ldPlain('Jos\u00e9 O\u2019Neil \u2013 \u4e2d'), "Jose O'Neil - ?");
+});
 test('ldFileName uses first name and last initial', () => {
   assert.strictEqual(T.ldFileName('Demo Testperson', '01/01/2027'), 'Lucet Authorized Delegate Form - Demo T - 01-01-2027.pdf');
   assert.strictEqual(T.ldFileName('Mary Ann O\'Neil', '12/31/2026'), 'Lucet Authorized Delegate Form - Mary O - 12-31-2026.pdf');
+  assert.strictEqual(T.ldFileName('John Smith Jr.', '12/31/2026'), 'Lucet Authorized Delegate Form - John S - 12-31-2026.pdf');
+  assert.strictEqual(T.ldFileName('Jos\u00e9 Diaz', '12/31/2026'), 'Lucet Authorized Delegate Form - Jose D - 12-31-2026.pdf');
 });
 test('ldFill fills, signs and locks Lucet\'s form', { skip: !PDFLib && 'pdf-lib not installed' }, async () => {
   const out = await T.ldFill(PDFLib, blank, D(), '01/01/2027', 'Signed on screen (test).');

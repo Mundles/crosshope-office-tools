@@ -42,6 +42,12 @@
     if (m) { var y = m[3].length === 2 ? (Number(m[3]) > 30 ? '19' : '20') + m[3] : m[3]; return ('0' + m[1]).slice(-2) + '/' + ('0' + m[2]).slice(-2) + '/' + y; }
     return '';
   }
+  // LightningStep lists people as "Last, First" (the census). The card and Lucet's form want "First Last".
+  function ldCardName(s) {
+    s = String(s == null ? '' : s).replace(/\s+/g, ' ').trim();
+    var m = s.match(/^([^,]+),\s*(.+)$/);
+    return m ? (m[2] + ' ' + m[1]).trim() : s;
+  }
   // What must be filled in before the patient signs (staff side), and before saving (patient side).
   // d: { memberName, memberDob, address, cityStateZip, memberId, org:{name,address,cityStateZip,phone},
   //      share:'including'|'excluding'|'specific', specificText, signer:'member'|'rep', repName, repRelation,
@@ -59,8 +65,8 @@
       if (d.share === 'specific' && !has(d.specificText)) miss.push('what to share, written in');
       if (d.signer === 'rep' && (!has(d.repName) || !has(d.repRelation))) miss.push('the representative\'s name and relationship');
       var s = d.sig || {};
-      if (!(s.png && s.png.length)) miss.push('a signature');
-      if (s.kind === 'typed' && !has(s.typedName)) miss.push('the typed name');
+      if (s.kind === 'typed' && !has(s.typedName)) miss.push('your typed name');
+      else if (!(s.png && s.png.length)) miss.push('a signature');
     }
     return miss;
   }

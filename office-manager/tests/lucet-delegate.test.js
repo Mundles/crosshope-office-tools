@@ -28,6 +28,7 @@ test('ldMissing: staff stage and sign stage', () => {
   assert.deepStrictEqual(T.ldMissing(D(), 'sign'), []);
   const a = D(); a.memberId = ' '; a.memberDob = ''; assert.deepStrictEqual(T.ldMissing(a, 'staff'), ['the date of birth', 'the member ID']);
   const b = D(); b.share = ''; b.sig = { kind: 'drawn', png: null }; assert.deepStrictEqual(T.ldMissing(b, 'sign'), ['what to share (Part 3)', 'a signature']);
+  const t = D(); t.sig = { kind: 'typed', typedName: '', png: null }; assert.deepStrictEqual(T.ldMissing(t, 'sign'), ['your typed name']);
   const c = D(); c.share = 'specific'; c.specificText = ''; assert.ok(T.ldMissing(c, 'sign').includes('what to share, written in'));
   const r = D(); r.signer = 'rep'; assert.ok(T.ldMissing(r, 'sign').includes('the representative\'s name and relationship'));
 });
@@ -42,6 +43,11 @@ test('ldFieldValues: one Part 3 box, the date on the right signer line', () => {
   assert.strictEqual(v.check, T.LD_F.shareExcluding);
   assert.strictEqual(v.text[T.LD_F.repDate], '01/01/2027');
   assert.strictEqual(v.text[T.LD_F.memberDate], undefined);
+});
+test('ldCardName turns Last, First into First Last', () => {
+  assert.strictEqual(T.ldCardName('Testperson, Demo'), 'Demo Testperson');
+  assert.strictEqual(T.ldCardName('Demo Testperson'), 'Demo Testperson');
+  assert.strictEqual(T.ldCardName(' Smith Jr,  Mary Ann '), 'Mary Ann Smith Jr');
 });
 test('ldFileName uses first name and last initial', () => {
   assert.strictEqual(T.ldFileName('Demo Testperson', '01/01/2027'), 'Lucet Authorized Delegate Form - Demo T - 01-01-2027.pdf');

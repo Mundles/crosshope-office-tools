@@ -1495,6 +1495,12 @@ async function pdfText(bytes, inflate) {
     if (m) { var y = m[3].length === 2 ? (Number(m[3]) > 30 ? '19' : '20') + m[3] : m[3]; return ('0' + m[1]).slice(-2) + '/' + ('0' + m[2]).slice(-2) + '/' + y; }
     return '';
   }
+  // LightningStep lists people as "Last, First" (the census). The card and Lucet's form want "First Last".
+  function ldCardName(s) {
+    s = String(s == null ? '' : s).replace(/\s+/g, ' ').trim();
+    var m = s.match(/^([^,]+),\s*(.+)$/);
+    return m ? (m[2] + ' ' + m[1]).trim() : s;
+  }
   // What must be filled in before the patient signs (staff side), and before saving (patient side).
   // d: { memberName, memberDob, address, cityStateZip, memberId, org:{name,address,cityStateZip,phone},
   //      share:'including'|'excluding'|'specific', specificText, signer:'member'|'rep', repName, repRelation,
@@ -1512,8 +1518,8 @@ async function pdfText(bytes, inflate) {
       if (d.share === 'specific' && !has(d.specificText)) miss.push('what to share, written in');
       if (d.signer === 'rep' && (!has(d.repName) || !has(d.repRelation))) miss.push('the representative\'s name and relationship');
       var s = d.sig || {};
-      if (!(s.png && s.png.length)) miss.push('a signature');
-      if (s.kind === 'typed' && !has(s.typedName)) miss.push('the typed name');
+      if (s.kind === 'typed' && !has(s.typedName)) miss.push('your typed name');
+      else if (!(s.png && s.png.length)) miss.push('a signature');
     }
     return miss;
   }
@@ -2098,12 +2104,14 @@ var LDF = (function () {
     var g = function (t) { return (p.find(function (x) { return x.type === t; }) || {}).value || ''; };
     return { us: g('month') + '/' + g('day') + '/' + g('year'), time: g('hour') + ':' + g('minute') + ' ' + g('dayPeriod').toUpperCase() + ' CT' };
   }
-  // The signed-in person's name from LightningStep's top bar (for the signing line). '' when it can't be found.
+  // The signed-in person's name, from LightningStep itself (seen live 1 Jan 2027): window.current_user_name, or the
+  // name in the top-right user menu (#header-right-side #user #name). Never guessed from the page: the chart's header
+  // shows the PATIENT's name, and 0.10.0's first try picked that up by mistake. '' when neither is there.
   function staffName() {
-    var sels = ['.user-name', '.username', '#username', '.profile-name', '.navbar .dropdown-toggle .name', 'header [class*="user"] span'];
-    for (var i = 0; i < sels.length; i++) { var e = document.querySelector(sels[i]); var t = e && strip(e.textContent); if (t && t.length < 60 && /^[A-Za-z .'-]+$/.test(t)) return t; }
-    var hits = [].filter.call(document.querySelectorAll('header *, nav *, .topbar *, .navbar *'), function (e) { return e.children.length === 0 && /^[A-Z][a-z]+ [A-Z][A-Za-z'-]+$/.test(strip(e.textContent)); });
-    return hits.length ? strip(hits[0].textContent) : '';
+    var ok = function (t) { t = strip(t); return t && t.length < 60 && /^[A-Za-z .'-]+$/.test(t) ? t : ''; };
+    try { var g = ok(window.current_user_name); if (g) return g; } catch (e) {}
+    var el = document.querySelector('#header-right-side #user #name');
+    return el ? ok(el.textContent) : '';
   }
 
   // ---- reads ----
@@ -2142,7 +2150,7 @@ var LDF = (function () {
     } catch (e) { return { id: '', payer: blue.name }; }
   }
   async function loadPatient(row) {
-    var d = { clientId: row.c, inquiryId: row.i, memberName: row.n, memberDob: row.dob || '', address: '', cityStateZip: '', memberId: '', payer: '', episodeId: '' };
+    var d = { clientId: row.c, inquiryId: row.i, memberName: row.card || ldCardName(row.n), memberDob: row.dob || '', address: '', cityStateZip: '', memberId: '', payer: '', episodeId: '' };
     try {
       var adm = await DCH.post('/admission/getadmissionsdatatable', { inquiry_id: row.i, client_id: row.c, profile: 'client', draw: 1 });
       var open = adm && Array.isArray(adm.data) ? adm.data.filter(function (a) { return /admitted/i.test(strip(a.status)); })[0] : null;
@@ -2199,11 +2207,11 @@ var LDF = (function () {
         var seen = {};
         rows = (j.data || []).map(function (r) {
           var a = String(r.name || '').match(/<a\b[^>]*>([\s\S]*?)<\/a>/i);
-          return { c: String(r.client_id || ''), i: String(r.inquiry_id || ''), n: strip(a ? a[1] : r.lnamefname), m: strip(r.mrn), p: strip(r.pgmname), payor: strip(r.payor), dob: strip(r.dob || r.dateofbirth || r.birthdate || '') };
+          return { c: String(r.client_id || ''), i: String(r.inquiry_id || ''), n: strip(a ? a[1] : r.lnamefname), card: ldCardName(strip(a ? a[1] : r.lnamefname)), m: strip(r.mrn), p: strip(r.pgmname), payor: strip(r.payor), dob: strip(r.dob || r.dateofbirth || r.birthdate || '') };
         }).filter(function (r) { if (!r.c || !r.i || seen[r.c]) return false; seen[r.c] = 1; return true; });
         var here = (location.pathname.match(/\/client\/index\/(\d+)/) || [])[1], hereInq = (location.pathname.match(/\/inquiry\/show\/(\d+)/) || [])[1];
         var cur = rows.filter(function (r) { return (here && r.c === here) || (hereInq && r.i === hereInq); })[0];
-        if (cur) { $('chot-ldf-q').value = cur.n; draw(); } else $('chot-ldf-m').textContent = 'Type a name, then pick the patient.';
+        if (cur) { $('chot-ldf-q').value = cur.n; choose(cur); return; } else $('chot-ldf-m').textContent = 'Type a name, then pick the patient.';
         $('chot-ldf-q').focus();
       }).catch(function () { $('chot-ldf-m').textContent = 'Could not load the census. Make sure you are signed in to LightningStep.'; });
     function draw() {
@@ -5650,7 +5658,7 @@ var EOD = (function () {
         attNameKey: attNameKey, attShort: attShort, attProgram: attProgram, parseEnrolledRows: parseEnrolledRows, parseAttendedRows: parseAttendedRows, pickSessions: pickSessions, parseSessionRoster: parseSessionRoster, joinAttendance: joinAttendance, admissionStartedAfter: admissionStartedAfter, ATT_PROGRAMS: ATT_PROGRAMS,
         DR_PAYORS: DR_PAYORS, drBucket: drBucket, drIsTest: drIsTest, drFirstLast: drFirstLast, drStaffFirst: drStaffFirst, drIsTrish: drIsTrish, drService: drService, drSkipDoc: drSkipDoc, drIsVisit: drIsVisit, drPayorChanged: drPayorChanged, drAssessed: drAssessed, drDcReason: drDcReason, drAbsReason: drAbsReason,
         drSerial: drSerial, drFileName: drFileName, drSubject: drSubject, drMailBody: drMailBody, drComposeUrl: drComposeUrl, drMailto: drMailto, drLayout: drLayout, drSheet1: drSheet1, drSheet2: drSheet2, drWorkbook: drWorkbook, drCrc: drCrc, DR_TO: DR_TO, DR_CC: DR_CC,
-        LD_F: LD_F, LD_SHARE: LD_SHARE, LD_DELEGATE: LD_DELEGATE, LD_BLANK_SHA256: LD_BLANK_SHA256, LD_BLANK_PATH: LD_BLANK_PATH, ldDate: ldDate, ldMissing: ldMissing, ldFieldValues: ldFieldValues, ldFileName: ldFileName, ldFill: ldFill, ldSha256: ldSha256,
+        LD_F: LD_F, LD_SHARE: LD_SHARE, LD_DELEGATE: LD_DELEGATE, LD_BLANK_SHA256: LD_BLANK_SHA256, LD_BLANK_PATH: LD_BLANK_PATH, ldDate: ldDate, ldCardName: ldCardName, ldMissing: ldMissing, ldFieldValues: ldFieldValues, ldFileName: ldFileName, ldFill: ldFill, ldSha256: ldSha256,
         practiceOn: practiceOn, guard: guard, isWrite: isWrite, savesWhenOpened: savesWhenOpened, fieldNames: fieldNames, chotFetch: chotFetch, press: press, guardOpen: guardOpen
       };
     }

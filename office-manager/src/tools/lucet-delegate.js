@@ -24,12 +24,14 @@ var LDF = (function () {
     var g = function (t) { return (p.find(function (x) { return x.type === t; }) || {}).value || ''; };
     return { us: g('month') + '/' + g('day') + '/' + g('year'), time: g('hour') + ':' + g('minute') + ' ' + g('dayPeriod').toUpperCase() + ' CT' };
   }
-  // The signed-in person's name from LightningStep's top bar (for the signing line). '' when it can't be found.
+  // The signed-in person's name, from LightningStep itself (seen live 1 Jan 2027): window.current_user_name, or the
+  // name in the top-right user menu (#header-right-side #user #name). Never guessed from the page: the chart's header
+  // shows the PATIENT's name, and 0.10.0's first try picked that up by mistake. '' when neither is there.
   function staffName() {
-    var sels = ['.user-name', '.username', '#username', '.profile-name', '.navbar .dropdown-toggle .name', 'header [class*="user"] span'];
-    for (var i = 0; i < sels.length; i++) { var e = document.querySelector(sels[i]); var t = e && strip(e.textContent); if (t && t.length < 60 && /^[A-Za-z .'-]+$/.test(t)) return t; }
-    var hits = [].filter.call(document.querySelectorAll('header *, nav *, .topbar *, .navbar *'), function (e) { return e.children.length === 0 && /^[A-Z][a-z]+ [A-Z][A-Za-z'-]+$/.test(strip(e.textContent)); });
-    return hits.length ? strip(hits[0].textContent) : '';
+    var ok = function (t) { t = strip(t); return t && t.length < 60 && /^[A-Za-z .'-]+$/.test(t) ? t : ''; };
+    try { var g = ok(window.current_user_name); if (g) return g; } catch (e) {}
+    var el = document.querySelector('#header-right-side #user #name');
+    return el ? ok(el.textContent) : '';
   }
 
   // ---- reads ----
@@ -68,7 +70,7 @@ var LDF = (function () {
     } catch (e) { return { id: '', payer: blue.name }; }
   }
   async function loadPatient(row) {
-    var d = { clientId: row.c, inquiryId: row.i, memberName: row.n, memberDob: row.dob || '', address: '', cityStateZip: '', memberId: '', payer: '', episodeId: '' };
+    var d = { clientId: row.c, inquiryId: row.i, memberName: row.card || ldCardName(row.n), memberDob: row.dob || '', address: '', cityStateZip: '', memberId: '', payer: '', episodeId: '' };
     try {
       var adm = await DCH.post('/admission/getadmissionsdatatable', { inquiry_id: row.i, client_id: row.c, profile: 'client', draw: 1 });
       var open = adm && Array.isArray(adm.data) ? adm.data.filter(function (a) { return /admitted/i.test(strip(a.status)); })[0] : null;
@@ -125,11 +127,11 @@ var LDF = (function () {
         var seen = {};
         rows = (j.data || []).map(function (r) {
           var a = String(r.name || '').match(/<a\b[^>]*>([\s\S]*?)<\/a>/i);
-          return { c: String(r.client_id || ''), i: String(r.inquiry_id || ''), n: strip(a ? a[1] : r.lnamefname), m: strip(r.mrn), p: strip(r.pgmname), payor: strip(r.payor), dob: strip(r.dob || r.dateofbirth || r.birthdate || '') };
+          return { c: String(r.client_id || ''), i: String(r.inquiry_id || ''), n: strip(a ? a[1] : r.lnamefname), card: ldCardName(strip(a ? a[1] : r.lnamefname)), m: strip(r.mrn), p: strip(r.pgmname), payor: strip(r.payor), dob: strip(r.dob || r.dateofbirth || r.birthdate || '') };
         }).filter(function (r) { if (!r.c || !r.i || seen[r.c]) return false; seen[r.c] = 1; return true; });
         var here = (location.pathname.match(/\/client\/index\/(\d+)/) || [])[1], hereInq = (location.pathname.match(/\/inquiry\/show\/(\d+)/) || [])[1];
         var cur = rows.filter(function (r) { return (here && r.c === here) || (hereInq && r.i === hereInq); })[0];
-        if (cur) { $('chot-ldf-q').value = cur.n; draw(); } else $('chot-ldf-m').textContent = 'Type a name, then pick the patient.';
+        if (cur) { $('chot-ldf-q').value = cur.n; choose(cur); return; } else $('chot-ldf-m').textContent = 'Type a name, then pick the patient.';
         $('chot-ldf-q').focus();
       }).catch(function () { $('chot-ldf-m').textContent = 'Could not load the census. Make sure you are signed in to LightningStep.'; });
     function draw() {
